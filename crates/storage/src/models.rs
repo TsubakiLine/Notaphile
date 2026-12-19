@@ -81,6 +81,18 @@ pub type StrokePolyline = ([u8; 4], Vec<(f32, f32)>);
 
 /// Lightweight cached vector thumbnail of a note's first page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThumbCanvasCard {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color_rgba: [u8; 4],
+    pub title: String,
+    pub body: String,
+    pub is_group: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThumbnailSummary {
     pub page_width_pt: f32,
     pub page_height_pt: f32,
@@ -88,18 +100,42 @@ pub struct ThumbnailSummary {
     pub stroke_polylines: Vec<StrokePolyline>,
     #[serde(default)]
     pub pdf_bg_key: Option<(String, u32)>,
+    #[serde(default)]
+    pub canvas_cards: Vec<ThumbCanvasCard>,
 }
 
 impl ThumbnailSummary {
     pub fn from_document(doc: &NoteDocument) -> Self {
         let bg = doc.effective_background(0).fill_color().to_rgba8();
         if doc.obsidian_canvas {
-            if let Some(bounds) = doc.canvas_board.content_bounds() {
-                let pad = 24.0_f32;
-                let min_x = bounds.min_x - pad;
-                let min_y = bounds.min_y - pad;
-                let width = (bounds.width() + pad * 2.0).max(120.0);
-                let height = (bounds.height() + pad * 2.0).max(120.0);
+            if let Some(mut bounds) = doc.canvas_board.content_bounds() {
+                if let Some(page) = doc.pages.first() {
+                    for stroke in &page.strokes {
+                        for p in &stroke.points {
+                            bounds.min_x = bounds.min_x.min(p.x);
+                            bounds.min_y = bounds.min_y.min(p.y);
+                            bounds.max_x = bounds.max_x.max(p.x);
+                            bounds.max_y = bounds.max_y.max(p.y);
+                        }
+                    }
+                }
+                let pad = 28.0_f32;
+                let raw_w = (bounds.width() + pad * 2.0).max(160.0);
+                let raw_h = (bounds.height() + pad * 2.0).max(160.0);
+                let cx = (bounds.min_x + bounds.max_x) * 0.5;
+                let cy = (bounds.min_y + bounds.max_y) * 0.5;
+                // Snap thumbnail framing to A4 aspect ratio (1 : sqrt(2)), matching orientation.
+                const A4_RATIO: f32 = 841.89 / 595.28;
+                let (width, height) = if raw_w >= raw_h {
+                    let w = raw_w.max(raw_h * A4_RATIO);
+                    (w, w / A4_RATIO)
+                } else {
+                    let h = raw_h.max(raw_w * A4_RATIO);
+                    (h / A4_RATIO, h)
+                };
+                let min_x = cx - width * 0.5;
+                let min_y = cy - height * 0.5;
+
                 let mut polylines = Vec::new();
                 for edge in &doc.canvas_board.edges {
                     if let (Some(from_n), Some(to_n)) = (
@@ -114,16 +150,34 @@ impl ThumbnailSummary {
                         ));
                     }
                 }
+                let mut canvas_cards = Vec::with_capacity(doc.canvas_board.nodes.len());
                 for node in &doc.canvas_board.nodes {
                     let r = node.rect;
-                    let x0 = r.min_x - min_x;
-                    let y0 = r.min_y - min_y;
-                    let x1 = r.max_x - min_x;
-                    let y1 = r.max_y - min_y;
-                    polylines.push((
-                        node.color.accent_rgba8(),
-                        vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)],
-                    ));
+                    let (title, body, is_group) = match &node.kind {
+                        core_model::CanvasNodeKind::Card { title, body } => {
+                            let t: String = title.chars().take(40).collect();
+                            let b: String = body.chars().take(120).collect();
+                            (t, b, false)
+                        }
+                        core_model::CanvasNodeKind::NoteLink { title_cache, .. } => {
+                            let t: String = title_cache.chars().take(40).collect();
+                            (t, "Linked Note".to_string(), false)
+                        }
+                        core_model::CanvasNodeKind::Group { label } => {
+                            let t: String = label.chars().take(40).collect();
+                            (t, String::new(), true)
+                        }
+                    };
+                    canvas_cards.push(ThumbCanvasCard {
+                        x: r.min_x - min_x,
+                        y: r.min_y - min_y,
+                        w: r.width().max(1.0),
+                        h: r.height().max(1.0),
+                        color_rgba: node.color.accent_rgba8(),
+                        title,
+                        body,
+                        is_group,
+                    });
                 }
                 if let Some(page) = doc.pages.first() {
                     for stroke in page.strokes.iter().take(48) {
@@ -146,6 +200,7 @@ impl ThumbnailSummary {
                     background_rgba: bg,
                     stroke_polylines: polylines,
                     pdf_bg_key: None,
+                    canvas_cards,
                 };
             }
         }
@@ -156,6 +211,7 @@ impl ThumbnailSummary {
                 background_rgba: bg,
                 stroke_polylines: Vec::new(),
                 pdf_bg_key: None,
+                canvas_cards: Vec::new(),
             };
         };
         let (pw, ph) = page.size.dimensions();
@@ -183,6 +239,7 @@ impl ThumbnailSummary {
             background_rgba: bg,
             stroke_polylines: polylines,
             pdf_bg_key,
+            canvas_cards: Vec::new(),
         }
     }
 }

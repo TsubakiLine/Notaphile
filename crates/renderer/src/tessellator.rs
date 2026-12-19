@@ -173,6 +173,7 @@ fn emit_ribbon_run(
     samples: &[RibbonSample],
     base_color: [f32; 4],
     brush_kind: f32,
+    round_caps: bool,
     out_vertices: &mut Vec<StrokeVertex>,
     out_indices: &mut Vec<u32>,
 ) {
@@ -183,26 +184,49 @@ fn emit_ribbon_run(
         let s = samples[0];
         let mut c = base_color;
         c[3] *= s.alpha_mul;
-        emit_disc(s.x, s.y, s.hw, c, brush_kind, 16, out_vertices, out_indices);
+        if round_caps {
+            emit_disc(s.x, s.y, s.hw, c, brush_kind, 16, out_vertices, out_indices);
+        } else {
+            let base = out_vertices.len() as u32;
+            let hw = s.hw;
+            let pts = [
+                (s.x - hw, s.y - hw, -1.0_f32),
+                (s.x + hw, s.y - hw, 1.0_f32),
+                (s.x - hw, s.y + hw, -1.0_f32),
+                (s.x + hw, s.y + hw, 1.0_f32),
+            ];
+            for (px, py, ed) in pts {
+                out_vertices.push(StrokeVertex {
+                    pos_world: [px, py],
+                    color: c,
+                    edge_dist: ed,
+                    brush_kind,
+                });
+            }
+            out_indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
+        }
         return;
     }
 
-    let first = samples[0];
-    let mut start_col = base_color;
-    start_col[3] *= first.alpha_mul;
-    emit_disc(
-        first.x,
-        first.y,
-        first.hw,
-        start_col,
-        brush_kind,
-        16,
-        out_vertices,
-        out_indices,
-    );
+    if round_caps {
+        let first = samples[0];
+        let mut start_col = base_color;
+        start_col[3] *= first.alpha_mul;
+        emit_disc(
+            first.x,
+            first.y,
+            first.hw,
+            start_col,
+            brush_kind,
+            16,
+            out_vertices,
+            out_indices,
+        );
+    }
 
     let n = samples.len();
     let base_idx = out_vertices.len() as u32;
+    let mut prev_normal: Option<(f32, f32)> = None;
 
     for i in 0..n {
         let cur = samples[i];
@@ -221,7 +245,7 @@ fn emit_ribbon_run(
         };
 
         let t_len = tx.hypot(ty);
-        let (nx, ny) = if t_len > 1e-5 {
+        let (mut nx, mut ny) = if t_len > 1e-5 {
             (-ty / t_len, tx / t_len)
         } else {
             let dx = cur.x - samples[i.saturating_sub(1)].x;
@@ -229,6 +253,16 @@ fn emit_ribbon_run(
             let len = dx.hypot(dy).max(1e-5);
             (-dy / len, dx / len)
         };
+
+        if !round_caps {
+            if let Some((pnx, pny)) = prev_normal {
+                if nx * pnx + ny * pny < 0.0 {
+                    nx = -nx;
+                    ny = -ny;
+                }
+            }
+            prev_normal = Some((nx, ny));
+        }
 
         let mut c = base_color;
         c[3] *= cur.alpha_mul;
@@ -255,40 +289,42 @@ fn emit_ribbon_run(
         out_indices.extend_from_slice(&[v0, v1, v2, v2, v1, v3]);
     }
 
-    for i in 1..(n - 1) {
-        let prev = samples[i - 1];
-        let s = samples[i];
-        let next = samples[i + 1];
-        let d1x = s.x - prev.x;
-        let d1y = s.y - prev.y;
-        let d2x = next.x - s.x;
-        let d2y = next.y - s.y;
-        let l1 = d1x.hypot(d1y);
-        let l2 = d2x.hypot(d2y);
-        // Only fill sharp corner bends with a joint disc so smooth curves don't double-blend AA edges.
-        if s.hw > 1.2 && l1 > 1e-3 && l2 > 1e-3 {
-            let cos_angle = (d1x * d2x + d1y * d2y) / (l1 * l2);
-            if cos_angle < 0.78 {
-                let mut c = base_color;
-                c[3] *= s.alpha_mul;
-                emit_disc(s.x, s.y, s.hw, c, brush_kind, 10, out_vertices, out_indices);
+    if round_caps {
+        for i in 1..(n - 1) {
+            let prev = samples[i - 1];
+            let s = samples[i];
+            let next = samples[i + 1];
+            let d1x = s.x - prev.x;
+            let d1y = s.y - prev.y;
+            let d2x = next.x - s.x;
+            let d2y = next.y - s.y;
+            let l1 = d1x.hypot(d1y);
+            let l2 = d2x.hypot(d2y);
+            // Only fill sharp corner bends with a joint disc so smooth curves don't double-blend AA edges.
+            if s.hw > 1.2 && l1 > 1e-3 && l2 > 1e-3 {
+                let cos_angle = (d1x * d2x + d1y * d2y) / (l1 * l2);
+                if cos_angle < 0.78 {
+                    let mut c = base_color;
+                    c[3] *= s.alpha_mul;
+                    emit_disc(s.x, s.y, s.hw, c, brush_kind, 10, out_vertices, out_indices);
+                }
             }
         }
-    }
 
-    let last = samples[n - 1];
-    let mut end_col = base_color;
-    end_col[3] *= last.alpha_mul;
-    emit_disc(
-        last.x,
-        last.y,
-        last.hw,
-        end_col,
-        brush_kind,
-        16,
-        out_vertices,
-        out_indices,
-    );
+        let last = samples[n - 1];
+        let mut end_col = base_color;
+        end_col[3] *= last.alpha_mul;
+        emit_disc(
+            last.x,
+            last.y,
+            last.hw,
+            end_col,
+            brush_kind,
+            16,
+            out_vertices,
+            out_indices,
+        );
+    }
 }
 
 fn lerp_sample(a: RibbonSample, b: RibbonSample, t: f32) -> RibbonSample {
@@ -401,13 +437,28 @@ pub fn tessellate_stroke_with_replay(
         StrokePattern::Solid
     };
 
+    let round_caps = stroke.style.tool != StrokeTool::Highlighter;
     match pattern {
         StrokePattern::Solid => {
-            emit_ribbon_run(&samples, base_color, brush_kind, out_vertices, out_indices);
+            emit_ribbon_run(
+                &samples,
+                base_color,
+                brush_kind,
+                round_caps,
+                out_vertices,
+                out_indices,
+            );
         }
         StrokePattern::Dashed => {
             if samples.len() == 1 {
-                emit_ribbon_run(&samples, base_color, brush_kind, out_vertices, out_indices);
+                emit_ribbon_run(
+                    &samples,
+                    base_color,
+                    brush_kind,
+                    round_caps,
+                    out_vertices,
+                    out_indices,
+                );
                 return;
             }
             let dash_len = (stroke.style.width_pt * 3.2).max(8.0);
@@ -436,6 +487,7 @@ pub fn tessellate_stroke_with_replay(
                                 &run,
                                 base_color,
                                 brush_kind,
+                                round_caps,
                                 out_vertices,
                                 out_indices,
                             );
@@ -453,7 +505,14 @@ pub fn tessellate_stroke_with_replay(
                 }
             }
             if in_dash && !run.is_empty() {
-                emit_ribbon_run(&run, base_color, brush_kind, out_vertices, out_indices);
+                emit_ribbon_run(
+                    &run,
+                    base_color,
+                    brush_kind,
+                    round_caps,
+                    out_vertices,
+                    out_indices,
+                );
             }
         }
         StrokePattern::Dotted => {

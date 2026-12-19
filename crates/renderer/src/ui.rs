@@ -3,7 +3,7 @@ use audio_sync::{PlaybackStatus, RecordingStatus};
 use core_model::{
     ActiveTool, BrushKind, CanvasBoard, CanvasColor, CanvasEdge, CanvasNode, CanvasNodeId,
     CanvasNodeKind, CanvasSide, ColorRgba, EditCommand, EraserMode, FontFamily, GridSpacing,
-    ImageItem, LaserColor, LaserMode, LassoMode, LineSpacing, ListStyle, NoteId, PaperBackground,
+    ImageItem, LaserMode, LassoMode, LineSpacing, ListStyle, NoteId, PaperBackground,
     PaperTemplate, PenMode, PressureCurve, PressureCurvePreset, RecordingId, Rect, ScrollMode,
     StickyColor, StickyRuling, StrokePattern, TextAlign,
 };
@@ -331,6 +331,66 @@ fn paint_thumb_summary(
     }
     let sx = rect.width() / thumb.page_width_pt.max(1.0);
     let sy = rect.height() / thumb.page_height_pt.max(1.0);
+    let scale_uniform = sx.min(sy);
+    for card in &thumb.canvas_cards {
+        let cr = egui::Rect::from_min_size(
+            egui::pos2(rect.min.x + card.x * sx, rect.min.y + card.y * sy),
+            egui::vec2((card.w * sx).max(2.0), (card.h * sy).max(2.0)),
+        );
+        let [ar, ag, ab, _] = card.color_rgba;
+        let accent = egui::Color32::from_rgb(ar, ag, ab);
+        let fill = if card.is_group {
+            egui::Color32::from_rgba_unmultiplied(ar, ag, ab, 28)
+        } else {
+            let lum = (r as u16 + g as u16 + b as u16) / 3;
+            if lum < 128 {
+                egui::Color32::from_rgba_unmultiplied(38, 43, 52, 235)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 240)
+            }
+        };
+        let cr_rad = (4.0 * scale_uniform).clamp(1.0, 5.0);
+        painter.rect_filled(cr, cr_rad, fill);
+        painter.rect_stroke(
+            cr,
+            cr_rad,
+            egui::Stroke::new((1.2 * scale_uniform).clamp(0.5, 1.5), accent),
+            egui::StrokeKind::Inside,
+        );
+        if cr.width() >= 14.0 && cr.height() >= 10.0 {
+            let text_col = {
+                let lum = (r as u16 + g as u16 + b as u16) / 3;
+                if lum < 128 {
+                    egui::Color32::from_rgb(230, 234, 242)
+                } else {
+                    egui::Color32::from_rgb(30, 35, 45)
+                }
+            };
+            let title_size = (11.0 * scale_uniform).clamp(4.0, 10.0);
+            let cp = painter.with_clip_rect(cr.shrink(1.5));
+            let mut cursor_y = cr.min.y + 1.5;
+            if !card.title.is_empty() {
+                cp.text(
+                    egui::pos2(cr.min.x + 2.5, cursor_y),
+                    egui::Align2::LEFT_TOP,
+                    &card.title,
+                    egui::FontId::proportional(title_size),
+                    accent,
+                );
+                cursor_y += title_size + 1.5;
+            }
+            if !card.body.is_empty() && cursor_y < cr.max.y - 2.0 {
+                let body_size = (9.5 * scale_uniform).clamp(3.5, 8.5);
+                let galley = cp.layout(
+                    card.body.clone(),
+                    egui::FontId::proportional(body_size),
+                    text_col,
+                    (cr.width() - 5.0).max(4.0),
+                );
+                cp.galley(egui::pos2(cr.min.x + 2.5, cursor_y), galley, text_col);
+            }
+        }
+    }
     for (col, pts) in &thumb.stroke_polylines {
         if pts.len() < 2 {
             continue;
@@ -5181,70 +5241,190 @@ pub fn build_phase3_ui(
                                     );
                                 }
                                 ActiveTool::Lasso => {
-                                    if ui
-                                        .selectable_label(
-                                            controller.lasso_mode == LassoMode::Freeform,
-                                            "Freeform",
-                                        )
-                                        .clicked()
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::Lasso,
+                                        Some("Freeform"),
+                                        controller.lasso_mode == LassoMode::Freeform,
+                                        false,
+                                        false,
+                                        dark,
+                                        "Freeform Lasso",
+                                    )
+                                    .clicked()
                                     {
                                         controller.lasso_mode = LassoMode::Freeform;
                                     }
-                                    if ui
-                                        .selectable_label(
-                                            controller.lasso_mode == LassoMode::Rectangular,
-                                            "Box",
-                                        )
-                                        .clicked()
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::Card,
+                                        Some("Box"),
+                                        controller.lasso_mode == LassoMode::Rectangular,
+                                        false,
+                                        false,
+                                        dark,
+                                        "Box Lasso",
+                                    )
+                                    .clicked()
                                     {
                                         controller.lasso_mode = LassoMode::Rectangular;
                                     }
                                     ui.separator();
                                     let has_sel = controller.selection.is_some();
-                                    if ui.add_enabled(has_sel, egui::Button::new("Cut")).clicked()
+                                    if ui
+                                        .add_enabled_ui(has_sel, |ui| {
+                                            icon_pill_btn(
+                                                ui,
+                                                Icon::Trash,
+                                                Some("Cut"),
+                                                false,
+                                                false,
+                                                false,
+                                                dark,
+                                                "Cut",
+                                            )
+                                        })
+                                        .inner
+                                        .clicked()
                                     {
                                         controller.lasso_cut();
                                     }
                                     if ui
-                                        .add_enabled(has_sel, egui::Button::new("Copy"))
+                                        .add_enabled_ui(has_sel, |ui| {
+                                            icon_pill_btn(
+                                                ui,
+                                                Icon::Copy,
+                                                Some("Copy"),
+                                                false,
+                                                false,
+                                                false,
+                                                dark,
+                                                "Copy",
+                                            )
+                                        })
+                                        .inner
                                         .clicked()
                                     {
                                         controller.lasso_copy();
                                     }
                                     if ui
-                                        .add_enabled(
-                                            controller.clipboard.is_some(),
-                                            egui::Button::new("Paste"),
-                                        )
+                                        .add_enabled_ui(controller.clipboard.is_some(), |ui| {
+                                            icon_pill_btn(
+                                                ui,
+                                                Icon::Plus,
+                                                Some("Paste"),
+                                                false,
+                                                false,
+                                                false,
+                                                dark,
+                                                "Paste",
+                                            )
+                                        })
+                                        .inner
                                         .clicked()
                                     {
                                         controller.lasso_paste((20.0, 20.0));
                                     }
-                                    if ui.add_enabled(has_sel, egui::Button::new("Dup")).clicked()
+                                    if ui
+                                        .add_enabled_ui(has_sel, |ui| {
+                                            icon_pill_btn(
+                                                ui,
+                                                Icon::Copy,
+                                                Some("Dup"),
+                                                false,
+                                                false,
+                                                false,
+                                                dark,
+                                                "Duplicate",
+                                            )
+                                        })
+                                        .inner
+                                        .clicked()
                                     {
                                         controller.lasso_duplicate();
                                     }
-                                    if ui.add_enabled(has_sel, egui::Button::new("Del")).clicked()
+                                    if ui
+                                        .add_enabled_ui(has_sel, |ui| {
+                                            icon_pill_btn(
+                                                ui,
+                                                Icon::Trash,
+                                                Some("Del"),
+                                                false,
+                                                false,
+                                                true,
+                                                dark,
+                                                "Delete",
+                                            )
+                                        })
+                                        .inner
+                                        .clicked()
                                     {
                                         controller.lasso_delete();
                                     }
                                     if ui
-                                        .add_enabled(has_sel, egui::Button::new("Restyle Blue"))
+                                        .add_enabled_ui(has_sel, |ui| {
+                                            icon_pill_btn(
+                                                ui,
+                                                Icon::Pipette,
+                                                Some("Color"),
+                                                false,
+                                                false,
+                                                false,
+                                                dark,
+                                                "Apply Selected Color",
+                                            )
+                                        })
+                                        .inner
                                         .clicked()
                                     {
-                                        controller.lasso_restyle(Some(ColorRgba::BLUE), None);
+                                        controller
+                                            .lasso_restyle(Some(controller.pen_style.color), None);
                                     }
                                     if ui
-                                        .add_enabled(has_sel, egui::Button::new("Group"))
+                                        .add_enabled_ui(has_sel, |ui| {
+                                            icon_pill_btn(
+                                                ui,
+                                                Icon::Group,
+                                                Some("Group"),
+                                                false,
+                                                false,
+                                                false,
+                                                dark,
+                                                "Group / Ungroup",
+                                            )
+                                        })
+                                        .inner
                                         .clicked()
                                     {
                                         controller.lasso_toggle_group();
                                     }
                                     if split_enabled && has_sel {
-                                        if ui.button("Copy Pane").clicked() {
+                                        if icon_pill_btn(
+                                            ui,
+                                            Icon::Copy,
+                                            Some("Copy Pane"),
+                                            false,
+                                            false,
+                                            false,
+                                            dark,
+                                            "Copy to Other Pane",
+                                        )
+                                        .clicked()
+                                        {
                                             transfer_copy = true;
                                         }
-                                        if ui.button("Move Pane").clicked() {
+                                        if icon_pill_btn(
+                                            ui,
+                                            Icon::ArrowUp,
+                                            Some("Move Pane"),
+                                            false,
+                                            false,
+                                            false,
+                                            dark,
+                                            "Move to Other Pane",
+                                        )
+                                        .clicked()
+                                        {
                                             transfer_move = true;
                                         }
                                     }
@@ -5321,23 +5501,50 @@ pub fn build_phase3_ui(
                                         controller.laser.mode = LaserMode::Dot;
                                     }
                                     ui.separator();
-                                    if ui
-                                        .selectable_label(
-                                            controller.laser.color == LaserColor::Red,
-                                            "Red",
-                                        )
-                                        .clicked()
-                                    {
-                                        controller.laser.color = LaserColor::Red;
+                                    let presets: [([f32; 3], &str); 6] = [
+                                        ([0.96, 0.16, 0.16], "Red"),
+                                        ([0.16, 0.54, 1.0], "Blue"),
+                                        ([0.13, 0.77, 0.37], "Green"),
+                                        ([0.96, 0.62, 0.04], "Amber"),
+                                        ([0.66, 0.33, 0.97], "Purple"),
+                                        ([0.93, 0.28, 0.60], "Pink"),
+                                    ];
+                                    let cur = controller.laser.rgb();
+                                    for (rgb, label) in presets {
+                                        let is_sel = (cur[0] - rgb[0]).abs() < 0.02
+                                            && (cur[1] - rgb[1]).abs() < 0.02
+                                            && (cur[2] - rgb[2]).abs() < 0.02;
+                                        let (sr, sresp) = ui.allocate_exact_size(
+                                            egui::vec2(20.0, 20.0),
+                                            egui::Sense::click(),
+                                        );
+                                        let col = egui::Color32::from_rgb(
+                                            (rgb[0] * 255.0) as u8,
+                                            (rgb[1] * 255.0) as u8,
+                                            (rgb[2] * 255.0) as u8,
+                                        );
+                                        ui.painter().circle_filled(sr.center(), 7.5, col);
+                                        if is_sel {
+                                            ui.painter().circle_stroke(
+                                                sr.center(),
+                                                9.5,
+                                                egui::Stroke::new(
+                                                    1.8,
+                                                    if dark {
+                                                        egui::Color32::WHITE
+                                                    } else {
+                                                        egui::Color32::from_rgb(15, 23, 42)
+                                                    },
+                                                ),
+                                            );
+                                        }
+                                        if sresp.on_hover_text(label).clicked() {
+                                            controller.laser.custom_rgb = Some(rgb);
+                                        }
                                     }
-                                    if ui
-                                        .selectable_label(
-                                            controller.laser.color == LaserColor::Blue,
-                                            "Blue",
-                                        )
-                                        .clicked()
-                                    {
-                                        controller.laser.color = LaserColor::Blue;
+                                    let mut custom = controller.laser.rgb();
+                                    if ui.color_edit_button_rgb(&mut custom).changed() {
+                                        controller.laser.custom_rgb = Some(custom);
                                     }
                                 }
                             }

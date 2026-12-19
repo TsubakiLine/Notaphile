@@ -203,6 +203,8 @@ struct PaneGpuState {
     over_ink_mesh: GpuMeshBuffers,
     dynamic_under_mesh: GpuMeshBuffers,
     dynamic_over_mesh: GpuMeshBuffers,
+    under_spans: Vec<(u32, u32, bool)>,
+    dynamic_under_is_highlighter: bool,
 }
 
 impl PaneGpuState {
@@ -244,6 +246,8 @@ impl PaneGpuState {
             over_ink_mesh: GpuMeshBuffers::new(device, &format!("{tag}_over"), 4096, 8192),
             dynamic_under_mesh: GpuMeshBuffers::new(device, &format!("{tag}_dyn_u"), 1024, 2048),
             dynamic_over_mesh: GpuMeshBuffers::new(device, &format!("{tag}_dyn_o"), 2048, 4096),
+            under_spans: Vec::new(),
+            dynamic_under_is_highlighter: false,
         }
     }
 }
@@ -263,8 +267,10 @@ pub struct NotaphileRenderer {
     pdf_textures: HashMap<PdfTileKey, (wgpu::Texture, wgpu::BindGroup)>,
     image_textures: HashMap<core_model::ImageId, (wgpu::Texture, wgpu::BindGroup, u32, u32, usize)>,
     stroke_pipeline: wgpu::RenderPipeline,
+    highlighter_pipeline: wgpu::RenderPipeline,
     msaa_samples: u32,
     msaa_view: Option<wgpu::TextureView>,
+    stencil_view: wgpu::TextureView,
     panes: [PaneGpuState; 2],
 
     egui_ctx: egui::Context,
@@ -305,6 +311,29 @@ fn create_msaa_view(
         view_formats: &[],
     });
     Some(tex.create_view(&wgpu::TextureViewDescriptor::default()))
+}
+
+fn create_stencil_view(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    sample_count: u32,
+) -> wgpu::TextureView {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Notaphile Stencil"),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: sample_count.max(1),
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth24PlusStencil8,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 impl NotaphileRenderer {
@@ -409,6 +438,7 @@ impl NotaphileRenderer {
             alpha_to_coverage_enabled: false,
         };
         let msaa_view = create_msaa_view(&device, width, height, surface_format, msaa_samples);
+        let stencil_view = create_stencil_view(&device, width, height, msaa_samples);
 
         let camera_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("camera_bgl"),
@@ -483,6 +513,32 @@ impl NotaphileRenderer {
 
         let blend_alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
 
+        let stencil_ignore = Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24PlusStencil8,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
+        let stencil_hl_face = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::NotEqual,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op: wgpu::StencilOperation::Replace,
+        };
+        let stencil_hl = Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24PlusStencil8,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState {
+                front: stencil_hl_face,
+                back: stencil_hl_face,
+                read_mask: 0xFF,
+                write_mask: 0xFF,
+            },
+            bias: wgpu::DepthBiasState::default(),
+        });
+
         let pdf_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("pdf_pipeline"),
             layout: Some(&pdf_pipeline_layout),
@@ -496,7 +552,7 @@ impl NotaphileRenderer {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 ..Default::default()
             },
-            depth_stencil: None,
+            depth_stencil: stencil_ignore.clone(),
             multisample,
             fragment: Some(wgpu::FragmentState {
                 module: &pdf_shader,
@@ -525,7 +581,7 @@ impl NotaphileRenderer {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 ..Default::default()
             },
-            depth_stencil: None,
+            depth_stencil: stencil_ignore.clone(),
             multisample,
             fragment: Some(wgpu::FragmentState {
                 module: &paper_shader,
@@ -554,7 +610,36 @@ impl NotaphileRenderer {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 ..Default::default()
             },
-            depth_stencil: None,
+            depth_stencil: stencil_ignore,
+            multisample,
+            fragment: Some(wgpu::FragmentState {
+                module: &stroke_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: blend_alpha,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let highlighter_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("highlighter_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &stroke_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(StrokeVertex::vertex_layout())],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: stencil_hl,
             multisample,
             fragment: Some(wgpu::FragmentState {
                 module: &stroke_shader,
@@ -581,6 +666,7 @@ impl NotaphileRenderer {
             surface_format,
             egui_wgpu::RendererOptions {
                 msaa_samples,
+                depth_stencil_format: Some(wgpu::TextureFormat::Depth24PlusStencil8),
                 ..Default::default()
             },
         );
@@ -598,8 +684,10 @@ impl NotaphileRenderer {
             pdf_textures: HashMap::new(),
             image_textures: HashMap::new(),
             stroke_pipeline,
+            highlighter_pipeline,
             msaa_samples,
             msaa_view,
+            stencil_view,
             panes,
             egui_ctx,
             egui_renderer,
@@ -624,6 +712,12 @@ impl NotaphileRenderer {
                 width,
                 height,
                 self.config.format,
+                self.msaa_samples,
+            );
+            self.stencil_view = create_stencil_view(
+                &self.device,
+                width,
+                height,
                 self.msaa_samples,
             );
         }
@@ -1128,6 +1222,7 @@ impl NotaphileRenderer {
             self.scratch_over_v.clear();
             self.scratch_over_i.clear();
 
+            self.panes[pane_idx].under_spans.clear();
             for (p_idx, page) in controller.document.pages.iter().enumerate() {
                 let Some(rect) = controller
                     .document
@@ -1136,6 +1231,7 @@ impl NotaphileRenderer {
                     continue;
                 };
                 let origin = (rect.min_x, rect.min_y);
+                let sticky_start = self.scratch_under_i.len() as u32;
                 // Render sticky note background cards beneath all ink strokes so users can
                 // draw directly on top of sticky notes (including outside the page bounds).
                 for sticky in &page.sticky_notes {
@@ -1155,14 +1251,28 @@ impl NotaphileRenderer {
                     self.scratch_under_i
                         .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
                 }
+                let sticky_end = self.scratch_under_i.len() as u32;
+                if sticky_end > sticky_start {
+                    self.panes[pane_idx]
+                        .under_spans
+                        .push((sticky_start, sticky_end - sticky_start, false));
+                }
                 for stroke in &page.strokes {
+                    let fill_start = self.scratch_under_i.len() as u32;
                     tessellate_shape_fill(
                         stroke,
                         origin,
                         &mut self.scratch_under_v,
                         &mut self.scratch_under_i,
                     );
+                    let fill_end = self.scratch_under_i.len() as u32;
+                    if fill_end > fill_start {
+                        self.panes[pane_idx]
+                            .under_spans
+                            .push((fill_start, fill_end - fill_start, false));
+                    }
                     if stroke.style.tool == StrokeTool::Highlighter {
+                        let hl_start = self.scratch_under_i.len() as u32;
                         tessellate_stroke_with_replay(
                             stroke,
                             origin,
@@ -1170,6 +1280,12 @@ impl NotaphileRenderer {
                             &mut self.scratch_under_v,
                             &mut self.scratch_under_i,
                         );
+                        let hl_end = self.scratch_under_i.len() as u32;
+                        if hl_end > hl_start {
+                            self.panes[pane_idx]
+                                .under_spans
+                                .push((hl_start, hl_end - hl_start, true));
+                        }
                     } else {
                         tessellate_stroke_with_replay(
                             stroke,
@@ -1203,6 +1319,7 @@ impl NotaphileRenderer {
         self.scratch_over_v.clear();
         self.scratch_over_i.clear();
 
+        self.panes[pane_idx].dynamic_under_is_highlighter = false;
         if let Some(active) = &controller.active_stroke {
             if let Some(rect) = controller
                 .document
@@ -1226,6 +1343,7 @@ impl NotaphileRenderer {
                     &active.stroke
                 };
                 if stroke_ref.style.tool == StrokeTool::Highlighter {
+                    self.panes[pane_idx].dynamic_under_is_highlighter = true;
                     tessellate_stroke(
                         stroke_ref,
                         origin,
@@ -1233,6 +1351,7 @@ impl NotaphileRenderer {
                         &mut self.scratch_under_i,
                     );
                 } else {
+                    self.panes[pane_idx].dynamic_under_is_highlighter = false;
                     tessellate_stroke(
                         stroke_ref,
                         origin,
@@ -1403,10 +1522,38 @@ impl NotaphileRenderer {
             || pane.dynamic_under_mesh.index_count > 0
             || pane.dynamic_over_mesh.index_count > 0
         {
-            rpass.set_pipeline(&self.stroke_pipeline);
             rpass.set_bind_group(0, &cam.bind_group, &[]);
-            Self::draw_mesh_slice(rpass, &pane.under_ink_mesh);
-            Self::draw_mesh_slice(rpass, &pane.dynamic_under_mesh);
+            let mut stencil_ref: u32 = 1;
+            if pane.under_ink_mesh.index_count > 0 {
+                rpass.set_vertex_buffer(0, pane.under_ink_mesh.vertex_buf.slice(..));
+                rpass.set_index_buffer(
+                    pane.under_ink_mesh.index_buf.slice(..),
+                    wgpu::IndexFormat::Uint32,
+                );
+                for &(start, count, is_hl) in &pane.under_spans {
+                    if count == 0 {
+                        continue;
+                    }
+                    if is_hl {
+                        rpass.set_pipeline(&self.highlighter_pipeline);
+                        rpass.set_stencil_reference(stencil_ref);
+                        stencil_ref = if stencil_ref >= 255 { 1 } else { stencil_ref + 1 };
+                    } else {
+                        rpass.set_pipeline(&self.stroke_pipeline);
+                    }
+                    rpass.draw_indexed(start..(start + count), 0, 0..1);
+                }
+            }
+            if pane.dynamic_under_mesh.index_count > 0 {
+                if pane.dynamic_under_is_highlighter {
+                    rpass.set_pipeline(&self.highlighter_pipeline);
+                    rpass.set_stencil_reference(stencil_ref);
+                } else {
+                    rpass.set_pipeline(&self.stroke_pipeline);
+                }
+                Self::draw_mesh_slice(rpass, &pane.dynamic_under_mesh);
+            }
+            rpass.set_pipeline(&self.stroke_pipeline);
             Self::draw_mesh_slice(rpass, &pane.over_ink_mesh);
             Self::draw_mesh_slice(rpass, &pane.dynamic_over_mesh);
         }
@@ -1571,7 +1718,17 @@ impl NotaphileRenderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.stencil_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,

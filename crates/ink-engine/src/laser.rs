@@ -15,6 +15,7 @@ pub struct LaserPoint {
 pub struct LaserState {
     pub mode: LaserMode,
     pub color: LaserColor,
+    pub custom_rgb: Option<[f32; 3]>,
     pub active: bool,
     pub current_pos: Option<(f32, f32)>,
     pub trail: Vec<LaserPoint>,
@@ -70,6 +71,9 @@ impl LaserState {
     }
 
     pub fn rgb(&self) -> [f32; 3] {
+        if let Some(rgb) = self.custom_rgb {
+            return rgb;
+        }
         match self.color {
             LaserColor::Red => [0.96, 0.16, 0.16],
             LaserColor::Blue => [0.16, 0.54, 1.0],
