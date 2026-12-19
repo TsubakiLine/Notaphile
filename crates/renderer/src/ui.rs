@@ -144,7 +144,7 @@ impl Default for UiState {
         Self {
             screen: AppScreen::Editor,
             dark_mode: false,
-            show_hud: true,
+            show_hud: false,
             show_paper_menu: false,
             show_insert_menu: false,
             show_more_menu: false,
