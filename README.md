@@ -49,28 +49,6 @@ cd android
 ./gradlew assembleRelease
 ```
 
-### Signing Release APKs
-
-To publish a downloadable APK, always sign a **release** build (never distribute `app-debug.apk`). Provide signing credentials via either an untracked `android/keystore.properties` file:
-
-```properties
-storeFile=/path/to/upload.jks
-storePassword=...
-keyAlias=...
-keyPassword=...
-```
-
-or environment variables:
-
-```bash
-export RUSTNOTE_KEYSTORE_PATH=/path/to/upload.jks
-export RUSTNOTE_KEYSTORE_PASSWORD=...
-export RUSTNOTE_KEY_ALIAS=...
-export RUSTNOTE_KEY_PASSWORD=...
-```
-
-> **Never commit keystores, `keystore.properties`, or secrets to git.** These paths and extensions are ignored in `.gitignore`.
-
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
