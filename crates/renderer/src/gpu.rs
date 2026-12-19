@@ -249,7 +249,7 @@ impl PaneGpuState {
 }
 
 /// 120Hz Vulkan/wgpu canvas + Split View + Zoom Loupe + PDF layer + layered ink + `egui` overlay.
-pub struct RustNoteRenderer {
+pub struct NotaphileRenderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -291,7 +291,7 @@ fn create_msaa_view(
         return None;
     }
     let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("RustNote MSAA Color"),
+        label: Some("Notaphile MSAA Color"),
         size: wgpu::Extent3d {
             width,
             height,
@@ -307,12 +307,12 @@ fn create_msaa_view(
     Some(tex.create_view(&wgpu::TextureViewDescriptor::default()))
 }
 
-impl RustNoteRenderer {
+impl NotaphileRenderer {
     /// Initializes wgpu surface, device, pipelines, and `egui-wgpu` from raw OS handles.
     ///
     /// # Safety
     /// The caller must guarantee that `raw_display_handle` and `raw_window_handle` remain valid
-    /// for the entire lifetime of this `RustNoteRenderer` (drop before `TerminateWindow`).
+    /// for the entire lifetime of this `NotaphileRenderer` (drop before `TerminateWindow`).
     pub unsafe fn new_with_raw_handles(
         raw_display_handle: RawDisplayHandle,
         raw_window_handle: RawWindowHandle,
@@ -351,7 +351,7 @@ impl RustNoteRenderer {
         .map_err(|e| format!("request_adapter failed: {e:?}"))?;
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("RustNote Device"),
+            label: Some("Notaphile Device"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -1527,7 +1527,7 @@ impl RustNoteRenderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("RustNote Frame Encoder"),
+                label: Some("Notaphile Frame Encoder"),
             });
 
         let extra_cmds = self.egui_renderer.update_buffers(
@@ -1561,7 +1561,7 @@ impl RustNoteRenderer {
                 (&view, None)
             };
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("RustNote Main Pass"),
+                label: Some("Notaphile Main Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: color_view,
                     depth_slice: None,

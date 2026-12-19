@@ -3748,7 +3748,67 @@ fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState) {
             .default_size(240.0)
             .show(ui, |ui| {
                 ui.add_space(12.0);
-                ui.heading("Notaphile Library");
+                ui.horizontal(|ui| {
+                    ui.heading("Notaphile Library");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let desired = egui::vec2(50.0, 24.0);
+                        let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+                        if resp.clicked() {
+                            ui_state.dark_mode = !ui_state.dark_mode;
+                        }
+                        if ui.is_rect_visible(rect) {
+                            let anim = ui.ctx().animate_bool_responsive(resp.id, ui_state.dark_mode);
+                            let radius = rect.height() * 0.5;
+                            let track_color = if ui_state.dark_mode {
+                                egui::Color32::from_rgb(59, 130, 246)
+                            } else {
+                                egui::Color32::from_rgb(203, 213, 225)
+                            };
+                            ui.painter().rect_filled(rect, radius, track_color);
+                            let sun_center = egui::pos2(rect.left() + radius, rect.center().y);
+                            let moon_center = egui::pos2(rect.right() - radius, rect.center().y);
+                            let icon_size = 13.0;
+                            let sun_col = if ui_state.dark_mode {
+                                egui::Color32::from_white_alpha(150)
+                            } else {
+                                egui::Color32::from_rgb(217, 119, 6)
+                            };
+                            let moon_col = if ui_state.dark_mode {
+                                egui::Color32::from_rgb(30, 58, 138)
+                            } else {
+                                egui::Color32::from_rgb(100, 116, 139)
+                            };
+                            let knob_r = radius - 2.5;
+                            let knob_x = egui::lerp(
+                                (rect.left() + radius)..=(rect.right() - radius),
+                                anim,
+                            );
+                            let knob_center = egui::pos2(knob_x, rect.center().y);
+                            ui.painter().circle_filled(
+                                knob_center,
+                                knob_r,
+                                egui::Color32::WHITE,
+                            );
+                            crate::icons::paint_icon(
+                                ui.painter(),
+                                egui::Rect::from_center_size(sun_center, egui::vec2(icon_size, icon_size)),
+                                Icon::Sun,
+                                sun_col,
+                            );
+                            crate::icons::paint_icon(
+                                ui.painter(),
+                                egui::Rect::from_center_size(moon_center, egui::vec2(icon_size, icon_size)),
+                                Icon::Moon,
+                                moon_col,
+                            );
+                        }
+                        resp.on_hover_text(if ui_state.dark_mode {
+                            "Switch to Light Mode"
+                        } else {
+                            "Switch to Dark Mode"
+                        });
+                    });
+                });
                 ui.separator();
 
                 let mut pick_filter = |ui: &mut egui::Ui, label: &str, f: LibraryFilter| {

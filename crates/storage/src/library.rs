@@ -2,7 +2,7 @@ use crate::bundle::{delete_rnote_files, load_rnote_with_recovery, save_rnote_ato
 use crate::models::{
     Divider, LibraryFilter, NoteRecord, SortOrder, Subject, ThumbnailSummary,
 };
-use core_model::{IdGenerator, NoteDocument, NoteId};
+use core_model::{NoteDocument, NoteId};
 use rusqlite::{params, Connection};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -538,30 +538,6 @@ impl LibraryStore {
             .max(0) as u64
     }
 
-    /// Seeds a default Divider, Subject, and starter Note on first launch if library is empty.
-    pub fn ensure_seeded(&self, id_gen: &IdGenerator, now_ms: i64) -> Result<NoteId, String> {
-        let existing = self.query_notes(LibraryFilter::AllNotes, SortOrder::ModifiedDesc, "")?;
-        if let Some(first) = existing.first() {
-            return Ok(first.note_id);
-        }
-
-        let div_id = if self.list_dividers()?.is_empty() {
-            Some(self.create_divider("Workspace")?)
-        } else {
-            self.list_dividers()?.first().map(|d| d.id)
-        };
-
-        let subj_id = if self.list_subjects()?.is_empty() {
-            Some(self.create_subject(div_id, "General Notes", "#3B82F6")?)
-        } else {
-            self.list_subjects()?.first().map(|s| s.id)
-        };
-
-        let doc = NoteDocument::new_default(id_gen, "Welcome to RustNote");
-        let id = doc.id;
-        self.save_note(&doc, subj_id, now_ms)?;
-        Ok(id)
-    }
     pub fn save_preferences(&self, prefs: &crate::models::UserPreferences) -> Result<(), String> {
         let bytes = rmp_serde::to_vec_named(prefs)
             .map_err(|e| format!("encode preferences failed: {e}"))?;

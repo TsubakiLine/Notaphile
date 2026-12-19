@@ -18,7 +18,7 @@ mod android_runtime {
     use raw_window_handle::{
         AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle,
     };
-    use renderer::{AppScreen, RustNoteRenderer, UiState};
+    use renderer::{AppScreen, NotaphileRenderer, UiState};
     use std::collections::{HashMap, HashSet};
     use std::ops::RangeInclusive;
     use std::path::PathBuf;
@@ -85,7 +85,7 @@ mod android_runtime {
             })
             .collect();
         if s.is_empty() {
-            s = "RustNote_Export".to_string();
+            s = "Notaphile_Export".to_string();
         }
         s
     }
@@ -144,7 +144,7 @@ mod android_runtime {
             .unwrap_or(0)
     }
 
-    fn refresh_library_cache(store: &LibraryStore, r: &mut RustNoteRenderer) {
+    fn refresh_library_cache(store: &LibraryStore, r: &mut NotaphileRenderer) {
         if let Ok(divs) = store.list_dividers() {
             r.ui_state.cached_dividers = divs;
         }
@@ -184,13 +184,13 @@ mod android_runtime {
         android_logger::init_once(
             android_logger::Config::default()
                 .with_max_level(log::LevelFilter::Info)
-                .with_tag("RustNote"),
+                .with_tag("Notaphile"),
         );
-        log::info!("RustNote android_main started");
+        log::info!("Notaphile android_main started");
 
         let data_dir: PathBuf = app
             .internal_data_path()
-            .unwrap_or_else(|| PathBuf::from("/data/local/tmp/rustnote"));
+            .unwrap_or_else(|| PathBuf::from("/data/local/tmp/notaphile"));
         let audio_dir = data_dir.join("audio");
         let mut audio_engine = AudioSyncEngine::new();
         let mut active_transcript: Vec<core_model::TranscriptSegment> = Vec::new();
@@ -210,18 +210,25 @@ mod android_runtime {
         let queue = input_queue::global();
         let mut workspace = SplitWorkspace::new(2800.0, 1752.0, queue.density());
 
+        let mut loaded_existing_note = false;
         if let Some(ref s) = store {
-            let seed_gen = IdGenerator::new(s.max_note_id() + 10);
-            if let Ok(first_id) = s.ensure_seeded(&seed_gen, now_ms()) {
-                if let Ok(doc) = s.load_note(first_id) {
-                    workspace.primary.document = doc;
-                    workspace.primary.id_gen = IdGenerator::new(s.max_note_id() + 1000);
-                    workspace.primary.dirty_strokes = true;
+            if let Ok(existing) = s.query_notes(
+                storage::LibraryFilter::AllNotes,
+                storage::SortOrder::ModifiedDesc,
+                "",
+            ) {
+                if let Some(first) = existing.first() {
+                    if let Ok(doc) = s.load_note(first.note_id) {
+                        workspace.primary.document = doc;
+                        workspace.primary.id_gen = IdGenerator::new(s.max_note_id() + 1000);
+                        workspace.primary.dirty_strokes = true;
+                        loaded_existing_note = true;
+                    }
                 }
             }
         }
 
-        let mut renderer: Option<RustNoteRenderer> = None;
+        let mut renderer: Option<NotaphileRenderer> = None;
         let mut resumed = false;
         let mut first_fit_done = false;
         let mut ui_captured_pointers: HashSet<i32> = HashSet::new();
@@ -285,7 +292,7 @@ mod android_runtime {
                                 AndroidNdkWindowHandle::new(native_window.ptr().cast()),
                             );
                             match unsafe {
-                                RustNoteRenderer::new_with_raw_handles(
+                                NotaphileRenderer::new_with_raw_handles(
                                     raw_display,
                                     raw_window,
                                     width,
@@ -297,6 +304,9 @@ mod android_runtime {
                                     if let Some(ref s) = store {
                                         refresh_library_cache(s, &mut r);
                                         if !loaded_prefs_once {
+                                            if !loaded_existing_note {
+                                                r.ui_state.screen = AppScreen::Library;
+                                            }
                                             if let Some(prefs) = s.load_preferences() {
                                                 apply_preferences(&prefs, &mut workspace, &mut r.ui_state);
                                                 saved_prefs_snapshot = Some(prefs);
@@ -311,7 +321,7 @@ mod android_runtime {
                                     renderer = Some(r);
                                 }
                                 Err(err) => {
-                                    log::error!("Failed to initialize RustNoteRenderer: {err}");
+                                    log::error!("Failed to initialize NotaphileRenderer: {err}");
                                 }
                             }
                         }
@@ -1264,7 +1274,7 @@ mod android_runtime {
         }
 
         drop(renderer);
-        log::info!("RustNote android_main exiting");
+        log::info!("Notaphile android_main exiting");
     }
 }
 

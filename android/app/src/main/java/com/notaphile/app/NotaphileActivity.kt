@@ -1,4 +1,4 @@
-package com.rustnote.app
+package com.notaphile.app
 
 import android.Manifest
 import android.content.Intent
@@ -29,7 +29,7 @@ import com.google.androidgamesdk.GameActivity
 import java.io.File
 import java.nio.ByteBuffer
 
-class RustNoteActivity : GameActivity() {
+class NotaphileActivity : GameActivity() {
 
     companion object {
         private const val FLOAT_STRIDE = 9
@@ -42,7 +42,7 @@ class RustNoteActivity : GameActivity() {
 
         init {
             System.loadLibrary("c++_shared")
-            System.loadLibrary("rustnote")
+            System.loadLibrary("notaphile")
         }
 
         @JvmStatic
@@ -98,7 +98,7 @@ class RustNoteActivity : GameActivity() {
                         bitmap.recycle()
                     }
                 } catch (t: Throwable) {
-                    android.util.Log.e("RustNoteActivity", "Image import failed", t)
+                    android.util.Log.e("NotaphileActivity", "Image import failed", t)
                 }
             }
         }
@@ -111,13 +111,13 @@ class RustNoteActivity : GameActivity() {
                     contentResolver.openInputStream(uri)?.use { stream ->
                         val bytes = readStreamBounded(stream, MAX_PDF_IMPORT_BYTES)
                         if (bytes == null) {
-                            android.util.Log.w("RustNoteActivity", "PDF import rejected: exceeds max size")
+                            android.util.Log.w("NotaphileActivity", "PDF import rejected: exceeds max size")
                         } else if (bytes.isNotEmpty()) {
                             nativeOnPdfPicked(bytes, fileName)
                         }
                     }
                 } catch (t: Throwable) {
-                    android.util.Log.e("RustNoteActivity", "PDF import failed", t)
+                    android.util.Log.e("NotaphileActivity", "PDF import failed", t)
                 }
             }
         }
@@ -169,7 +169,7 @@ class RustNoteActivity : GameActivity() {
                 out.flush()
             }
         } catch (t: Throwable) {
-            android.util.Log.e("RustNoteActivity", "Export save failed", t)
+            android.util.Log.e("NotaphileActivity", "Export save failed", t)
         }
     }
 
@@ -187,7 +187,7 @@ class RustNoteActivity : GameActivity() {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("Transcript", text))
             } catch (e: Exception) {
-                android.util.Log.w("RustNoteClipboard", "copy failed: ${e.message}")
+                android.util.Log.w("NotaphileClipboard", "copy failed: ${e.message}")
             }
         }
     }
@@ -218,7 +218,7 @@ class RustNoteActivity : GameActivity() {
             } catch (e: Exception) {
                 if (speechActive && !sttRestarting) {
                     sttRestarting = true
-                    android.util.Log.w("RustNoteSTT", "pipe write error (${e.message}), restarting")
+                    android.util.Log.w("NotaphileSTT", "pipe write error (${e.message}), restarting")
                     runOnUiThread {
                         if (speechActive) {
                             restartSpeechListen()
@@ -234,7 +234,7 @@ class RustNoteActivity : GameActivity() {
     fun startLiveSpeechRecognition() {
         runOnUiThread {
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                android.util.Log.w("RustNoteSTT", "SpeechRecognizer not available on this device")
+                android.util.Log.w("NotaphileSTT", "SpeechRecognizer not available on this device")
                 return@runOnUiThread
             }
             speechActive = true
@@ -249,7 +249,7 @@ class RustNoteActivity : GameActivity() {
                         override fun onEndOfSpeech() {}
                         override fun onEvent(eventType: Int, params: Bundle?) {}
                         override fun onError(error: Int) {
-                            android.util.Log.w("RustNoteSTT", "SpeechRecognizer error=$error")
+                            android.util.Log.w("NotaphileSTT", "SpeechRecognizer error=$error")
                             if (speechActive && (
                                     error == SpeechRecognizer.ERROR_NO_MATCH ||
                                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
@@ -321,7 +321,7 @@ class RustNoteActivity : GameActivity() {
                         RecognizerIntent.EXTRA_AUDIO_SOURCE
                     )
                 } catch (e: Exception) {
-                    android.util.Log.w("RustNoteSTT", "pipe create failed: ${e.message}")
+                    android.util.Log.w("NotaphileSTT", "pipe create failed: ${e.message}")
                     closeSttPipe()
                 }
             }
@@ -329,7 +329,7 @@ class RustNoteActivity : GameActivity() {
         try {
             sr.startListening(intent)
         } catch (e: Exception) {
-            android.util.Log.w("RustNoteSTT", "startListening failed: ${e.message}")
+            android.util.Log.w("NotaphileSTT", "startListening failed: ${e.message}")
         }
     }
 
@@ -386,7 +386,7 @@ class RustNoteActivity : GameActivity() {
                 if (ch.isLetterOrDigit() || ch == '.' || ch == '_' || ch == '-') ch else '_'
             }.joinToString("")
             val safeName = if (cleaned.isBlank() || cleaned.all { it == '.' }) {
-                "RustNote_Export"
+                "Notaphile_Export"
             } else {
                 cleaned
             }
@@ -394,7 +394,7 @@ class RustNoteActivity : GameActivity() {
             val target = File(exportsDir, safeName)
             val canonicalTarget = target.canonicalFile
             if (!canonicalTarget.path.startsWith(canonicalDir.path + File.separator)) {
-                android.util.Log.w("RustNoteActivity", "Rejected export path outside cache dir")
+                android.util.Log.w("NotaphileActivity", "Rejected export path outside cache dir")
                 return
             }
 
@@ -409,11 +409,11 @@ class RustNoteActivity : GameActivity() {
                     }
                     startActivity(Intent.createChooser(sendIntent, "Share Note"))
                 } catch (t: Throwable) {
-                    android.util.Log.e("RustNoteActivity", "Share intent launch failed", t)
+                    android.util.Log.e("NotaphileActivity", "Share intent launch failed", t)
                 }
             }
         } catch (t: Throwable) {
-            android.util.Log.e("RustNoteActivity", "Share export failed", t)
+            android.util.Log.e("NotaphileActivity", "Share export failed", t)
         }
     }
 

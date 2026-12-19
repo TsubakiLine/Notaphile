@@ -25,7 +25,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("rustnote_test_{tag}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("notaphile_test_{tag}_{nanos}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir

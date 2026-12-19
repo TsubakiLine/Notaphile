@@ -14,13 +14,13 @@ val keystoreProps = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 val releaseStoreFilePath: String? =
-    keystoreProps.getProperty("storeFile") ?: System.getenv("RUSTNOTE_KEYSTORE_PATH")
+    keystoreProps.getProperty("storeFile") ?: System.getenv("NOTAPHILE_KEYSTORE_PATH")
 val releaseStorePassword: String? =
-    keystoreProps.getProperty("storePassword") ?: System.getenv("RUSTNOTE_KEYSTORE_PASSWORD")
+    keystoreProps.getProperty("storePassword") ?: System.getenv("NOTAPHILE_KEYSTORE_PASSWORD")
 val releaseKeyAlias: String? =
-    keystoreProps.getProperty("keyAlias") ?: System.getenv("RUSTNOTE_KEY_ALIAS")
+    keystoreProps.getProperty("keyAlias") ?: System.getenv("NOTAPHILE_KEY_ALIAS")
 val releaseKeyPassword: String? =
-    keystoreProps.getProperty("keyPassword") ?: System.getenv("RUSTNOTE_KEY_PASSWORD")
+    keystoreProps.getProperty("keyPassword") ?: System.getenv("NOTAPHILE_KEY_PASSWORD")
 val releaseStoreFile: File? = releaseStoreFilePath?.takeIf { it.isNotBlank() }?.let { path ->
     val candidate = File(path)
     if (candidate.isAbsolute) candidate else rootProject.file(path)
@@ -36,12 +36,12 @@ val ndkVer = "27.2.12479018"
 val ndkDir = "$sdkDir/ndk/$ndkVer"
 
 android {
-    namespace = "com.rustnote.app"
+    namespace = "com.notaphile.app"
     compileSdk = 35
     ndkVersion = ndkVer
 
     defaultConfig {
-        applicationId = "com.rustnote.app"
+        applicationId = "com.notaphile.app"
         minSdk = 29
         targetSdk = 35
         versionCode = 1

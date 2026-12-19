@@ -13,10 +13,10 @@
         android:hardwareAccelerated="true"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.RustNote">
+        android:theme="@style/Theme.Notaphile">
 
         <activity
-            android:name=".RustNoteActivity"
+            android:name=".NotaphileActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:exported="true"
             android:launchMode="singleTask"
@@ -25,7 +25,7 @@
 
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="rustnote" />
+                android:value="notaphile" />
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

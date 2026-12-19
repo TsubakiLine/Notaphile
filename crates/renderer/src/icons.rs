@@ -40,6 +40,7 @@ pub enum Icon {
     ScrollV,
     ScrollH,
     Stylus,
+    Sun,
     Moon,
     Hud,
     // Page Manager
@@ -55,7 +56,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 41] = [
+    pub const ALL: [Icon; 42] = [
         Icon::ChevronLeft,
         Icon::Undo,
         Icon::Redo,
@@ -86,6 +87,7 @@ impl Icon {
         Icon::ScrollV,
         Icon::ScrollH,
         Icon::Stylus,
+        Icon::Sun,
         Icon::Moon,
         Icon::Hud,
         Icon::ArrowUp,
@@ -442,6 +444,27 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 &[(4.5, 19.5), (6.0, 14.5), (15.5, 5.0), (19.0, 8.5), (9.5, 18.0), (4.5, 19.5)],
                 st,
             );
+        }
+        Icon::Sun => {
+            painter.circle_stroke(
+                egui::pos2(origin.x + 12.0 * s, origin.y + 12.0 * s),
+                4.0 * s,
+                st,
+            );
+            for i in 0..8 {
+                let a = (i as f32) * PI / 4.0;
+                let (sin, cos) = a.sin_cos();
+                line(
+                    painter,
+                    origin,
+                    s,
+                    12.0 + cos * 6.8,
+                    12.0 + sin * 6.8,
+                    12.0 + cos * 9.5,
+                    12.0 + sin * 9.5,
+                    st,
+                );
+            }
         }
         Icon::Moon => {
             let outer = arc_pts(origin, s, 12.5, 12.5, 7.5, 0.55, 2.0 * PI - 1.3, 18);

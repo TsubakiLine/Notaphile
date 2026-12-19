@@ -4,7 +4,7 @@ pub mod tessellator;
 pub mod ui;
 
 pub use egui;
-pub use gpu::{decode_image_bytes, decode_image_or_gif, DecodedImage, RustNoteRenderer};
+pub use gpu::{decode_image_bytes, decode_image_or_gif, DecodedImage, NotaphileRenderer};
 pub use tessellator::{
     tessellate_hover_reticle, tessellate_laser, tessellate_lasso_overlay, tessellate_shape_fill,
     tessellate_stroke, tessellate_zoom_source_box, StrokeVertex, BRUSH_FILL, BRUSH_PENCIL,

@@ -123,7 +123,7 @@ pub struct MotionSample {
     pub timestamp_us: u64,
 }
 
-/// Unpacks a batch of motion samples packed by `RustNoteActivity.kt`.
+/// Unpacks a batch of motion samples packed by `NotaphileActivity.kt`.
 ///
 /// Float layout per sample (`MOTION_SAMPLE_FLOAT_STRIDE = 9`):
 /// - `[0]`: `pointer_id`

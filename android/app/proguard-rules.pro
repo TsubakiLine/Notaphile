@@ -1,4 +1,4 @@
--keep class com.rustnote.app.RustNoteActivity {
+-keep class com.notaphile.app.NotaphileActivity {
     native <methods>;
     public void requestPickImage();
     public void copyTextToClipboard(java.lang.String);

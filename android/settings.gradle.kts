@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "RustNote"
+rootProject.name = "Notaphile"
 include(":app")

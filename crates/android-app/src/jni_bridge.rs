@@ -12,7 +12,7 @@ fn clear_jni_exception(env: &mut JNIEnv) {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativePushMotionBatch<'local>(
+pub extern "system" fn Java_com_notaphile_app_NotaphileActivity_nativePushMotionBatch<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     floats: JFloatArray<'local>,
@@ -52,7 +52,7 @@ pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativePushMotionBa
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativeSetDisplayMetrics<'local>(
+pub extern "system" fn Java_com_notaphile_app_NotaphileActivity_nativeSetDisplayMetrics<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
     density: jfloat,
@@ -62,7 +62,7 @@ pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativeSetDisplayMe
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativeOnImagePicked<'local>(
+pub extern "system" fn Java_com_notaphile_app_NotaphileActivity_nativeOnImagePicked<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     bytes: JByteArray<'local>,
@@ -87,7 +87,7 @@ pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativeOnImagePicke
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativeOnTranscriptSegment<'local>(
+pub extern "system" fn Java_com_notaphile_app_NotaphileActivity_nativeOnTranscriptSegment<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     text: jni::objects::JString<'local>,
@@ -202,7 +202,7 @@ pub fn copy_text_to_clipboard(app: &AndroidApp, text: &str) {
     }
 }
 
-/// Invokes `RustNoteActivity.requestPickImage()` on the Android UI thread via JNI.
+/// Invokes `NotaphileActivity.requestPickImage()` on the Android UI thread via JNI.
 pub fn trigger_saf_image_picker(app: &AndroidApp) {
     let vm_ptr = app.vm_as_ptr().cast::<jni::sys::JavaVM>();
     let act_ptr = app.activity_as_ptr().cast::<jni::sys::_jobject>();
@@ -250,7 +250,7 @@ pub fn ensure_audio_permission(app: &AndroidApp) -> bool {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativeOnPdfPicked<'local>(
+pub extern "system" fn Java_com_notaphile_app_NotaphileActivity_nativeOnPdfPicked<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     bytes: JByteArray<'local>,
