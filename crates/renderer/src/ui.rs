@@ -3748,7 +3748,7 @@ fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState) {
             .default_size(240.0)
             .show(ui, |ui| {
                 ui.add_space(12.0);
-                ui.heading("RustNote Library");
+                ui.heading("Notaphile Library");
                 ui.separator();
 
                 let mut pick_filter = |ui: &mut egui::Ui, label: &str, f: LibraryFilter| {
