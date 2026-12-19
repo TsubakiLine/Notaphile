@@ -2200,6 +2200,7 @@ fn render_obsidian_canvas_overlay(
     };
     let dark = controller.document.effective_background(0) == PaperBackground::Dark
         || ui_state.dark_mode;
+    let is_laser = controller.effective_tool() == ActiveTool::Laser;
     let card_surface = if dark {
         egui::Color32::from_rgba_unmultiplied(34, 38, 46, 240)
     } else {
@@ -2270,6 +2271,7 @@ fn render_obsidian_canvas_overlay(
             edge.label.clone()
         };
         egui::Area::new(egui::Id::unique(("cedge", pane_tag, edge.id.0)))
+            .interactable(!is_laser)
             .fixed_pos(mid - egui::vec2(14.0, 10.0))
             .constrain(false)
             .order(egui::Order::Background)
@@ -2413,6 +2415,7 @@ fn render_obsidian_canvas_overlay(
                 if is_sel { 44 } else { 26 },
             );
             egui::Area::new(egui::Id::unique(("cgroup", pane_tag, node.id.0)))
+                .interactable(!is_laser)
                 .fixed_pos(tl)
                 .constrain(false)
                 .order(egui::Order::Background)
@@ -2435,7 +2438,11 @@ fn render_obsidian_canvas_overlay(
                     let drag_resp = ui.interact(
                         bar_rect,
                         egui::Id::unique(("cgroup_drag", pane_tag, node.id.0)),
-                        egui::Sense::drag(),
+                        if is_laser {
+                            egui::Sense::hover()
+                        } else {
+                            egui::Sense::drag()
+                        },
                     );
                     if drag_resp.is_pointer_button_down_on() {
                         controller.selected_canvas_node = Some(node.id);
@@ -2558,6 +2565,7 @@ fn render_obsidian_canvas_overlay(
 
         // Card or NoteLink node
         egui::Area::new(egui::Id::unique(("cnode", pane_tag, node.id.0)))
+            .interactable(!is_laser)
             .fixed_pos(tl)
             .constrain(false)
             .order(egui::Order::Background)
@@ -2589,7 +2597,11 @@ fn render_obsidian_canvas_overlay(
                 let drag_resp = ui.interact(
                     bar_rect,
                     egui::Id::unique(("cnode_drag", pane_tag, node.id.0)),
-                    egui::Sense::drag(),
+                    if is_laser {
+                        egui::Sense::hover()
+                    } else {
+                        egui::Sense::drag()
+                    },
                 );
                 if drag_resp.is_pointer_button_down_on() {
                     controller.selected_canvas_node = Some(node.id);
@@ -2729,7 +2741,11 @@ fn render_obsidian_canvas_overlay(
                             let b_drag = ui.interact(
                                 content_rect,
                                 body_drag_id,
-                                egui::Sense::click_and_drag(),
+                                if is_laser {
+                                    egui::Sense::hover()
+                                } else {
+                                    egui::Sense::click_and_drag()
+                                },
                             );
                             if b_drag.clicked() {
                                 controller.selected_canvas_node = Some(node.id);
@@ -2822,7 +2838,11 @@ fn render_obsidian_canvas_overlay(
                         let thumb_corner = (4.0 * z).max(0.0);
                         let (thumb_rect, thumb_resp) = b_ui.allocate_exact_size(
                             egui::vec2(content_rect.width(), thumb_h),
-                            egui::Sense::click_and_drag(),
+                            if is_laser {
+                                egui::Sense::hover()
+                            } else {
+                                egui::Sense::click_and_drag()
+                            },
                         );
                         let tp = b_ui.painter_at(thumb_rect);
                         if let Some(thumb) = ui_state.cached_thumbs.get(note_id).cloned() {
@@ -2906,13 +2926,14 @@ fn render_obsidian_canvas_overlay(
                         );
                         fp.galley(open_pos, open_galley, accent);
                         let open_rect = egui::Rect::from_min_size(open_pos, open_size).expand(4.0 * z);
-                        if ui
-                            .interact(
-                                open_rect,
-                                egui::Id::unique(("cnode_open", pane_tag, node.id.0)),
-                                egui::Sense::click(),
-                            )
-                            .clicked()
+                        if !is_laser
+                            && ui
+                                .interact(
+                                    open_rect,
+                                    egui::Id::unique(("cnode_open", pane_tag, node.id.0)),
+                                    egui::Sense::click(),
+                                )
+                                .clicked()
                         {
                             open_linked_note = Some((*note_id, controller.document.id));
                         }
@@ -2921,7 +2942,7 @@ fn render_obsidian_canvas_overlay(
                 }
 
                 // Bottom-right resize handle when selected
-                if is_sel {
+                if is_sel && !is_laser {
                     let rh = 18.0;
                     let r_rect = egui::Rect::from_min_size(
                         area_rect.max - egui::vec2(rh, rh),
@@ -2960,7 +2981,7 @@ fn render_obsidian_canvas_overlay(
             });
 
         // 4 Connection port dots around the card when selected or actively connecting
-        if is_sel || ui_state.canvas_connecting_from.is_some() {
+        if !is_laser && (is_sel || ui_state.canvas_connecting_from.is_some()) {
             for side in CanvasSide::ALL {
                 let (ax, ay) = side.anchor_point(node.rect);
                 let port_pos = world_to_dp(ax, ay);
@@ -3011,6 +3032,69 @@ fn render_obsidian_canvas_overlay(
     }
     if let Some(req) = open_linked_note {
         ui_state.pending_open_linked_note = Some(req);
+    }
+
+    // Draw laser pointer trail and dot ABOVE all canvas cards/groups/images
+    if controller.laser.current_pos.is_some() || !controller.laser.trail.is_empty() {
+        let fg_painter = ctx
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique(("canvas_laser", pane_tag)),
+            ))
+            .with_clip_rect(pane_clip_dp);
+        let [r, g, b] = controller.laser.rgb();
+        let base_r = (r.clamp(0.0, 1.0) * 255.0) as u8;
+        let base_g = (g.clamp(0.0, 1.0) * 255.0) as u8;
+        let base_b = (b.clamp(0.0, 1.0) * 255.0) as u8;
+        if controller.laser.trail.len() >= 2 {
+            for w in controller.laser.trail.windows(2) {
+                let a0 = controller.laser.point_alpha(&w[0]);
+                let a1 = controller.laser.point_alpha(&w[1]);
+                let a = ((a0 + a1) * 0.5).clamp(0.0, 1.0);
+                if a > 0.02 {
+                    let p0 = world_to_dp(w[0].world_x, w[0].world_y);
+                    let p1 = world_to_dp(w[1].world_x, w[1].world_y);
+                    fg_painter.line_segment(
+                        [p0, p1],
+                        egui::Stroke::new(
+                            7.0 * a + 1.5,
+                            egui::Color32::from_rgba_unmultiplied(
+                                base_r,
+                                base_g,
+                                base_b,
+                                (a * 75.0) as u8,
+                            ),
+                        ),
+                    );
+                    fg_painter.line_segment(
+                        [p0, p1],
+                        egui::Stroke::new(
+                            3.0 * a + 0.8,
+                            egui::Color32::from_rgba_unmultiplied(
+                                base_r,
+                                base_g,
+                                base_b,
+                                (a * 235.0) as u8,
+                            ),
+                        ),
+                    );
+                }
+            }
+        }
+        if let Some((wx, wy)) = controller.laser.current_pos {
+            let p = world_to_dp(wx, wy);
+            fg_painter.circle_filled(
+                p,
+                11.0,
+                egui::Color32::from_rgba_unmultiplied(base_r, base_g, base_b, 65),
+            );
+            fg_painter.circle_filled(
+                p,
+                5.0,
+                egui::Color32::from_rgba_unmultiplied(base_r, base_g, base_b, 245),
+            );
+            fg_painter.circle_filled(p, 2.2, egui::Color32::WHITE);
+        }
     }
 
     // Selected Node / Edge floating inspector bar (top-anchored clear of Android taskbar)
@@ -4755,6 +4839,11 @@ pub fn build_phase3_ui(
                                         (ActiveTool::Text, Icon::Text),
                                         (ActiveTool::Laser, Icon::Laser),
                                     ] {
+                                        if tool == ActiveTool::Text
+                                            && controller.document.infinite_canvas
+                                        {
+                                            continue;
+                                        }
                                         let selected = controller.effective_tool() == tool;
                                         if icon_pill_btn(
                                             ui,
