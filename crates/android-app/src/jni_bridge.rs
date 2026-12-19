@@ -5,6 +5,12 @@ use jni::objects::{JByteArray, JClass, JFloatArray, JLongArray, JObject, JString
 use jni::sys::{jfloat, jint};
 use jni::{JNIEnv, JavaVM};
 
+fn clear_jni_exception(env: &mut JNIEnv) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_rustnote_app_RustNoteActivity_nativePushMotionBatch<'local>(
     env: JNIEnv<'local>,
@@ -111,6 +117,7 @@ pub fn start_live_stt(app: &AndroidApp) {
             if let Ok(mut env) = vm.attach_current_thread() {
                 let activity = JObject::from_raw(act_ptr);
                 let _ = env.call_method(&activity, "startLiveSpeechRecognition", "()V", &[]);
+                clear_jni_exception(&mut env);
                 std::mem::forget(activity);
             }
         }
@@ -138,7 +145,10 @@ pub fn push_stt_pcm_chunk(app: &AndroidApp, pcm16_le: &[u8]) {
                         "([B)V",
                         &[jni::objects::JValue::Object(&jbytes)],
                     );
+                    clear_jni_exception(&mut env);
                     std::mem::forget(activity);
+                } else {
+                    clear_jni_exception(&mut env);
                 }
             }
         }
@@ -157,6 +167,7 @@ pub fn stop_live_stt(app: &AndroidApp) {
             if let Ok(mut env) = vm.attach_current_thread() {
                 let activity = JObject::from_raw(act_ptr);
                 let _ = env.call_method(&activity, "stopLiveSpeechRecognition", "()V", &[]);
+                clear_jni_exception(&mut env);
                 std::mem::forget(activity);
             }
         }
@@ -181,7 +192,10 @@ pub fn copy_text_to_clipboard(app: &AndroidApp, text: &str) {
                         "(Ljava/lang/String;)V",
                         &[jni::objects::JValue::Object(&jtext)],
                     );
+                    clear_jni_exception(&mut env);
                     std::mem::forget(activity);
+                } else {
+                    clear_jni_exception(&mut env);
                 }
             }
         }
@@ -200,6 +214,7 @@ pub fn trigger_saf_image_picker(app: &AndroidApp) {
             if let Ok(mut env) = vm.attach_current_thread() {
                 let activity = JObject::from_raw(act_ptr);
                 let _ = env.call_method(&activity, "requestPickImage", "()V", &[]);
+                clear_jni_exception(&mut env);
                 std::mem::forget(activity);
             }
         }
@@ -221,8 +236,10 @@ pub fn ensure_audio_permission(app: &AndroidApp) -> bool {
                     .call_method(&activity, "hasAudioPermission", "()Z", &[])
                     .and_then(|v| v.z())
                     .unwrap_or(false);
+                clear_jni_exception(&mut env);
                 if !has_perm {
                     let _ = env.call_method(&activity, "requestAudioPermission", "()V", &[]);
+                    clear_jni_exception(&mut env);
                 }
                 std::mem::forget(activity);
                 return has_perm;
@@ -266,6 +283,7 @@ pub fn trigger_saf_pdf_picker(app: &AndroidApp) {
             if let Ok(mut env) = vm.attach_current_thread() {
                 let activity = JObject::from_raw(act_ptr);
                 let _ = env.call_method(&activity, "requestPickPdf", "()V", &[]);
+                clear_jni_exception(&mut env);
                 std::mem::forget(activity);
             }
         }
@@ -304,6 +322,7 @@ pub fn trigger_saf_export_save(
                         ],
                     );
                 }
+                clear_jni_exception(&mut env);
                 std::mem::forget(activity);
             }
         }
@@ -338,6 +357,7 @@ pub fn trigger_share_sheet(app: &AndroidApp, file_name: &str, mime_type: &str, b
                         ],
                     );
                 }
+                clear_jni_exception(&mut env);
                 std::mem::forget(activity);
             }
         }
@@ -383,6 +403,7 @@ pub fn render_pdf_page_via_jni(
             let arr = JByteArray::from(obj);
             env.convert_byte_array(arr).ok()
         })();
+        clear_jni_exception(&mut env);
         std::mem::forget(activity);
         res
     }

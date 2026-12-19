@@ -18,6 +18,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.view.MotionEvent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.Keep
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -33,6 +34,11 @@ class RustNoteActivity : GameActivity() {
     companion object {
         private const val FLOAT_STRIDE = 9
         private const val FLAG_IS_HISTORICAL = 0x10000
+        private const val MAX_PDF_IMPORT_BYTES = 128 * 1024 * 1024
+        private const val MAX_PDF_RENDER_DIM = 4096
+        private const val MAX_PDF_RENDER_PIXELS = 16_777_216L
+        private const val EXPORT_CACHE_MAX_AGE_MS = 600_000L
+        private const val EXPORT_CACHE_MAX_FILES = 3
 
         init {
             System.loadLibrary("c++_shared")
@@ -100,15 +106,35 @@ class RustNoteActivity : GameActivity() {
     private val openPdfLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
-                val fileName = resolveDisplayName(uri) ?: "Imported.pdf"
-                contentResolver.openInputStream(uri)?.use { stream ->
-                    val bytes = stream.readBytes()
-                    if (bytes.isNotEmpty()) {
-                        nativeOnPdfPicked(bytes, fileName)
+                try {
+                    val fileName = resolveDisplayName(uri) ?: "Imported.pdf"
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        val bytes = readStreamBounded(stream, MAX_PDF_IMPORT_BYTES)
+                        if (bytes == null) {
+                            android.util.Log.w("RustNoteActivity", "PDF import rejected: exceeds max size")
+                        } else if (bytes.isNotEmpty()) {
+                            nativeOnPdfPicked(bytes, fileName)
+                        }
                     }
+                } catch (t: Throwable) {
+                    android.util.Log.e("RustNoteActivity", "PDF import failed", t)
                 }
             }
         }
+
+    private fun readStreamBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
 
     private val createPdfLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
@@ -137,18 +163,24 @@ class RustNoteActivity : GameActivity() {
             tmp
         } ?: return
         if (uri == null) return
-        contentResolver.openOutputStream(uri)?.use { out ->
-            out.write(data)
-            out.flush()
+        try {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(data)
+                out.flush()
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("RustNoteActivity", "Export save failed", t)
         }
     }
 
+    @Keep
     fun requestPickImage() {
         runOnUiThread {
             openImageLauncher.launch(arrayOf("image/*"))
         }
     }
 
+    @Keep
     fun copyTextToClipboard(text: String) {
         runOnUiThread {
             try {
@@ -175,6 +207,7 @@ class RustNoteActivity : GameActivity() {
 
     private var sttRestarting = false
 
+    @Keep
     fun pushSpeechPcmChunk(pcm16Le: ByteArray) {
         if (!speechActive || pcm16Le.isEmpty()) return
         val out = sttPipeWrite ?: return
@@ -197,6 +230,7 @@ class RustNoteActivity : GameActivity() {
         }
     }
 
+    @Keep
     fun startLiveSpeechRecognition() {
         runOnUiThread {
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
@@ -230,7 +264,6 @@ class RustNoteActivity : GameActivity() {
                             val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val text = list?.firstOrNull()?.trim().orEmpty()
                             if (text.isNotEmpty()) {
-                                android.util.Log.d("RustNoteSTT", "partial=$text")
                                 nativeOnTranscriptSegment(text, false)
                             }
                         }
@@ -238,12 +271,10 @@ class RustNoteActivity : GameActivity() {
                             val list = segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val text = list?.firstOrNull()?.trim().orEmpty()
                             if (text.isNotEmpty()) {
-                                android.util.Log.d("RustNoteSTT", "segment=$text")
                                 nativeOnTranscriptSegment(text, true)
                             }
                         }
                         override fun onEndOfSegmentedSession() {
-                            android.util.Log.d("RustNoteSTT", "end of segmented session")
                             if (speechActive) {
                                 window.decorView.postDelayed({ restartSpeechListen() }, 100L)
                             }
@@ -252,7 +283,6 @@ class RustNoteActivity : GameActivity() {
                             val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val text = list?.firstOrNull()?.trim().orEmpty()
                             if (text.isNotEmpty()) {
-                                android.util.Log.d("RustNoteSTT", "final=$text")
                                 nativeOnTranscriptSegment(text, true)
                             }
                             if (speechActive) {
@@ -303,6 +333,7 @@ class RustNoteActivity : GameActivity() {
         }
     }
 
+    @Keep
     fun stopLiveSpeechRecognition() {
         runOnUiThread {
             speechActive = false
@@ -322,12 +353,14 @@ class RustNoteActivity : GameActivity() {
         super.onDestroy()
     }
 
+    @Keep
     fun requestPickPdf() {
         runOnUiThread {
             openPdfLauncher.launch(arrayOf("application/pdf"))
         }
     }
 
+    @Keep
     fun requestSaveExport(suggestedName: String, isPng: Boolean, bytes: ByteArray) {
         synchronized(this) {
             pendingExportBytes = bytes
@@ -341,24 +374,75 @@ class RustNoteActivity : GameActivity() {
         }
     }
 
+    @Keep
     fun shareExportedFile(fileName: String, mimeType: String, bytes: ByteArray) {
-        val exportsDir = File(cacheDir, "exports").apply { mkdirs() }
-        val target = File(exportsDir, fileName)
-        target.writeBytes(bytes)
-        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", target)
-        runOnUiThread {
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mimeType
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            val exportsDir = File(cacheDir, "exports").apply { mkdirs() }
+            val canonicalDir = exportsDir.canonicalFile
+            pruneExportCache(exportsDir)
+
+            val rawName = File(fileName).name
+            val cleaned = rawName.map { ch ->
+                if (ch.isLetterOrDigit() || ch == '.' || ch == '_' || ch == '-') ch else '_'
+            }.joinToString("")
+            val safeName = if (cleaned.isBlank() || cleaned.all { it == '.' }) {
+                "RustNote_Export"
+            } else {
+                cleaned
             }
-            startActivity(Intent.createChooser(sendIntent, "Share Note"))
+
+            val target = File(exportsDir, safeName)
+            val canonicalTarget = target.canonicalFile
+            if (!canonicalTarget.path.startsWith(canonicalDir.path + File.separator)) {
+                android.util.Log.w("RustNoteActivity", "Rejected export path outside cache dir")
+                return
+            }
+
+            target.writeBytes(bytes)
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", target)
+            runOnUiThread {
+                try {
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(sendIntent, "Share Note"))
+                } catch (t: Throwable) {
+                    android.util.Log.e("RustNoteActivity", "Share intent launch failed", t)
+                }
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("RustNoteActivity", "Share export failed", t)
         }
     }
 
+    private fun pruneExportCache(exportsDir: File) {
+        val files = exportsDir.listFiles()?.filter { it.isFile } ?: return
+        val cutoff = System.currentTimeMillis() - EXPORT_CACHE_MAX_AGE_MS
+        val remaining = mutableListOf<File>()
+        for (f in files) {
+            if (f.lastModified() < cutoff) {
+                f.delete()
+            } else {
+                remaining.add(f)
+            }
+        }
+        if (remaining.size > EXPORT_CACHE_MAX_FILES) {
+            val sortedOldestFirst = remaining.sortedBy { it.lastModified() }
+            val deleteCount = remaining.size - EXPORT_CACHE_MAX_FILES
+            for (i in 0 until deleteCount) {
+                sortedOldestFirst[i].delete()
+            }
+        }
+    }
+
+    @Keep
     fun renderPdfPageRgba(filePath: String, pageIndex: Int, widthPx: Int, heightPx: Int): ByteArray? {
         val file = File(filePath)
         if (!file.exists() || widthPx <= 0 || heightPx <= 0 || pageIndex < 0) return null
+        if (widthPx > MAX_PDF_RENDER_DIM || heightPx > MAX_PDF_RENDER_DIM) return null
+        if (widthPx.toLong() * heightPx.toLong() > MAX_PDF_RENDER_PIXELS) return null
         return try {
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
@@ -382,6 +466,7 @@ class RustNoteActivity : GameActivity() {
         }
     }
 
+    @Keep
     fun hasAudioPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             this,
@@ -389,6 +474,7 @@ class RustNoteActivity : GameActivity() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    @Keep
     fun requestAudioPermission() {
         runOnUiThread {
             ActivityCompat.requestPermissions(

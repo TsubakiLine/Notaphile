@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 8] = b"RNOTE01\0";
 const HEADER_LEN: usize = 12; // 8-byte magic + 4-byte LE CRC32
+pub const MAX_RNOTE_BYTES: usize = 256 * 1024 * 1024; // 256 MB
 
 /// Encodes a `NoteDocument` into the `.rnote` binary envelope:
 /// `[MAGIC: 8B][CRC32: u32 LE][MessagePack payload]`.
@@ -20,6 +21,13 @@ pub fn encode_rnote(doc: &NoteDocument) -> Result<Vec<u8>, String> {
 
 /// Decodes and checksum-verifies a `.rnote` byte buffer.
 pub fn decode_rnote(bytes: &[u8]) -> Result<NoteDocument, String> {
+    decode_rnote_with_limit(bytes, MAX_RNOTE_BYTES)
+}
+
+fn decode_rnote_with_limit(bytes: &[u8], max_bytes: usize) -> Result<NoteDocument, String> {
+    if bytes.len() > max_bytes {
+        return Err("rnote file exceeds maximum allowed size".to_string());
+    }
     if bytes.len() < HEADER_LEN {
         return Err("rnote file too short".to_string());
     }
@@ -91,4 +99,27 @@ pub fn delete_rnote_files(notes_dir: &Path, note_id: NoteId) {
     let _ = fs::remove_file(main_path);
     let _ = fs::remove_file(bak_path);
     let _ = fs::remove_file(tmp_path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_rnote_enforces_header_crc_and_size_limit() {
+        assert!(decode_rnote(b"short").is_err());
+
+        let mut bad_magic = vec![0u8; HEADER_LEN];
+        bad_magic[..8].copy_from_slice(b"BADMAGIC");
+        assert!(decode_rnote(&bad_magic).is_err());
+
+        let mut bad_crc = vec![0u8; HEADER_LEN + 1];
+        bad_crc[..8].copy_from_slice(MAGIC);
+        bad_crc[8..12].copy_from_slice(&0xDEADBEEFu32.to_le_bytes());
+        assert!(decode_rnote(&bad_crc).is_err());
+
+        let oversized = vec![0u8; 64];
+        let err = decode_rnote_with_limit(&oversized, 32).unwrap_err();
+        assert!(err.contains("exceeds maximum allowed size"));
+    }
 }

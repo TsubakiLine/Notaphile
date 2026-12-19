@@ -9,6 +9,27 @@ val localProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
+val keystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val releaseStoreFilePath: String? =
+    keystoreProps.getProperty("storeFile") ?: System.getenv("RUSTNOTE_KEYSTORE_PATH")
+val releaseStorePassword: String? =
+    keystoreProps.getProperty("storePassword") ?: System.getenv("RUSTNOTE_KEYSTORE_PASSWORD")
+val releaseKeyAlias: String? =
+    keystoreProps.getProperty("keyAlias") ?: System.getenv("RUSTNOTE_KEY_ALIAS")
+val releaseKeyPassword: String? =
+    keystoreProps.getProperty("keyPassword") ?: System.getenv("RUSTNOTE_KEY_PASSWORD")
+val releaseStoreFile: File? = releaseStoreFilePath?.takeIf { it.isNotBlank() }?.let { path ->
+    val candidate = File(path)
+    if (candidate.isAbsolute) candidate else rootProject.file(path)
+}
+val hasReleaseSigning = releaseStoreFile != null &&
+    releaseStoreFile.exists() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 val sdkDir = localProps.getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME")
     ?: "${System.getProperty("user.home")}/Library/Android/sdk"
 val ndkVer = "27.2.12479018"
@@ -31,12 +52,27 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt")
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
             )
         }
     }

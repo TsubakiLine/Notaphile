@@ -6,3 +6,8 @@ android/build/
 android/app/build/
 android/local.properties
 android/app/src/main/jniLibs/
+*.jks
+*.keystore
+android/keystore.properties
+*.apk
+*.aab
