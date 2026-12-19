@@ -1,4 +1,4 @@
-# Rusty Notes
+# Notaphile
 
 A lightweight, offline-first note-taking and infinite-canvas app for Android built with **Rust**, **wgpu**, and **egui**.
 
