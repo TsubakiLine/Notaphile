@@ -1,0 +1,20 @@
+[package]
+name = "renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-model.workspace = true
+ink-engine.workspace = true
+storage.workspace = true
+audio-sync.workspace = true
+pdf-engine.workspace = true
+wgpu.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+raw-window-handle.workspace = true
+image.workspace = true
+log.workspace = true

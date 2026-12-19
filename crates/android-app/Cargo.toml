@@ -1,0 +1,25 @@
+[package]
+name = "android-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rustnote"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+core-model.workspace = true
+ink-engine.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+log.workspace = true
+storage.workspace = true
+audio-sync.workspace = true
+pdf-engine.workspace = true
+renderer.workspace = true
+android-activity.workspace = true
+ndk.workspace = true
+jni.workspace = true
+android_logger.workspace = true
+raw-window-handle.workspace = true
