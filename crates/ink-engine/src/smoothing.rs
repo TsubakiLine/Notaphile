@@ -189,12 +189,9 @@ impl StrokeSmoother {
         if !self.note_brush_mode && self.smoothing >= 40 {
             let stab_t = ((self.smoothing - 35) as f32 / 65.0).clamp(0.0, 1.0);
             let alpha = 1.0 - stab_t * 0.62;
-            match (self.trail_x, self.trail_y) {
-                (Some(tx), Some(ty)) => {
-                    sx = alpha * sx + (1.0 - alpha) * tx;
-                    sy = alpha * sy + (1.0 - alpha) * ty;
-                }
-                _ => {}
+            if let (Some(tx), Some(ty)) = (self.trail_x, self.trail_y) {
+                sx = alpha * sx + (1.0 - alpha) * tx;
+                sy = alpha * sy + (1.0 - alpha) * ty;
             }
         }
         self.trail_x = Some(sx);

@@ -103,13 +103,12 @@ impl PalmRejectionState {
                     self.stylus_in_contact = true;
                     self.hover.active = false;
                 }
-                PointerAction::Up | PointerAction::PointerUp | PointerAction::Cancel => {
+                PointerAction::Up | PointerAction::PointerUp | PointerAction::Cancel
                     if self.active_stylus_pointer_id == Some(sample.pointer_id)
-                        || self.active_stylus_pointer_id.is_none()
-                    {
-                        self.stylus_in_contact = false;
-                        self.active_stylus_pointer_id = None;
-                    }
+                        || self.active_stylus_pointer_id.is_none() =>
+                {
+                    self.stylus_in_contact = false;
+                    self.active_stylus_pointer_id = None;
                 }
                 _ => {}
             }

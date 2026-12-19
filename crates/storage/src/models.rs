@@ -77,13 +77,15 @@ pub enum LibraryViewMode {
     List,
 }
 
+pub type StrokePolyline = ([u8; 4], Vec<(f32, f32)>);
+
 /// Lightweight cached vector thumbnail of a note's first page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThumbnailSummary {
     pub page_width_pt: f32,
     pub page_height_pt: f32,
     pub background_rgba: [u8; 4],
-    pub stroke_polylines: Vec<([u8; 4], Vec<(f32, f32)>)>,
+    pub stroke_polylines: Vec<StrokePolyline>,
     #[serde(default)]
     pub pdf_bg_key: Option<(String, u32)>,
 }

@@ -682,7 +682,7 @@ fn embed_image_xobject(
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     let mut alpha = Vec::with_capacity((w * h) as usize);
     let mut has_alpha = false;
-    for px in raw.chunks_exact(4) {
+    for px in raw.as_chunks::<4>().0 {
         rgb.push(px[0]);
         rgb.push(px[1]);
         rgb.push(px[2]);

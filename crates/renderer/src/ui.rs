@@ -3,9 +3,9 @@ use audio_sync::{PlaybackStatus, RecordingStatus};
 use core_model::{
     ActiveTool, BrushKind, CanvasBoard, CanvasColor, CanvasEdge, CanvasNode, CanvasNodeId,
     CanvasNodeKind, CanvasSide, ColorRgba, EditCommand, EraserMode, FontFamily, GridSpacing,
-    ImageId, ImageItem, LaserColor, LaserMode, LassoMode, LineSpacing, ListStyle, NoteId,
-    PaperBackground, PaperTemplate, PenMode, PressureCurve, PressureCurvePreset, RecordingId, Rect,
-    ScrollMode, StickyColor, StickyRuling, StrokePattern, TextAlign,
+    ImageItem, LaserColor, LaserMode, LassoMode, LineSpacing, ListStyle, NoteId, PaperBackground,
+    PaperTemplate, PenMode, PressureCurve, PressureCurvePreset, RecordingId, Rect, ScrollMode,
+    StickyColor, StickyRuling, StrokePattern, TextAlign,
 };
 use ink_engine::{CanvasController, PaneId, SplitWorkspace};
 use std::collections::HashMap;
@@ -48,8 +48,6 @@ pub struct UiState {
     pub frame_time_ms: f32,
     pub last_vertex_count: usize,
     pub last_index_count: usize,
-    pub image_textures: HashMap<ImageId, egui::TextureHandle>,
-    pub image_anim_frame: HashMap<ImageId, usize>,
 
     // Phase 4 Library & Autosave state
     pub library_filter: LibraryFilter,
@@ -137,7 +135,6 @@ pub struct UiState {
     pub pending_export_share: Option<(bool, Option<std::ops::RangeInclusive<usize>>)>,
     pub pdf_status_toast: Option<String>,
     pub last_auto_focused_text_id: Option<u64>,
-    pub last_auto_focused_sticky_id: Option<u64>,
     pub crop_mode_image_id: Option<u64>,
     pub image_aspect_locked: bool,
 }
@@ -181,8 +178,6 @@ impl Default for UiState {
             frame_time_ms: 8.3,
             last_vertex_count: 0,
             last_index_count: 0,
-            image_textures: HashMap::new(),
-            image_anim_frame: HashMap::new(),
             library_filter: LibraryFilter::AllNotes,
             library_sort: SortOrder::ModifiedDesc,
             library_view: LibraryViewMode::Grid,
@@ -262,7 +257,6 @@ impl Default for UiState {
             pending_export_share: None,
             pdf_status_toast: None,
             last_auto_focused_text_id: None,
-            last_auto_focused_sticky_id: None,
             crop_mode_image_id: None,
             image_aspect_locked: true,
         }
@@ -302,79 +296,97 @@ impl UiState {
             self.frame_time_ms = self.frame_time_ms * 0.90 + inst_ms * 0.10;
         }
     }
+}
 
-    pub fn ensure_image_texture(
-        &mut self,
-        ctx: &egui::Context,
-        img: &ImageItem,
-    ) -> egui::TextureId {
-        let w = img.width_px.max(1) as usize;
-        let h = img.height_px.max(1) as usize;
-        let expected = w * h * 4;
-
-        let make_color_image = |pixels: &[u8]| -> egui::ColorImage {
-            if pixels.len() >= expected {
-                egui::ColorImage::from_rgba_unmultiplied([w, h], &pixels[..expected])
-            } else {
-                egui::ColorImage::filled([1, 1], egui::Color32::LIGHT_GRAY)
-            }
-        };
-
-        if img.anim_frames.is_empty() {
-            if let Some(handle) = self.image_textures.get(&img.id) {
-                return handle.id();
-            }
-            let color_image = make_color_image(&img.rgba_pixels);
-            let handle = ctx.load_texture(
-                format!("img_{}", img.id.0),
-                color_image,
-                egui::TextureOptions::LINEAR,
-            );
-            let id = handle.id();
-            self.image_textures.insert(img.id, handle);
-            return id;
-        }
-
-        // Animated GIF frame selection based on egui monotonic clock.
-        let d0 = img.first_frame_delay_ms.max(20) as u64;
-        let total_ms: u64 =
-            d0 + img.anim_frames.iter().map(|(d, _)| (*d).max(20) as u64).sum::<u64>();
-        let now_ms = (ctx.input(|i| i.time) * 1000.0).max(0.0) as u64;
-        let mut cursor = now_ms % total_ms.max(1);
-        let (frame_idx, frame_pixels, remaining_ms): (usize, &[u8], u64) = if cursor < d0 {
-            (0, &img.rgba_pixels, d0 - cursor)
-        } else {
-            cursor -= d0;
-            let mut found = (0usize, img.rgba_pixels.as_slice(), d0);
-            for (i, (delay, pixels)) in img.anim_frames.iter().enumerate() {
-                let d = (*delay).max(20) as u64;
-                if cursor < d {
-                    found = (i + 1, pixels.as_slice(), d - cursor);
-                    break;
-                }
-                cursor -= d;
-            }
-            found
-        };
-        ctx.request_repaint_after(std::time::Duration::from_millis(remaining_ms.max(16)));
-
-        if let Some(handle) = self.image_textures.get_mut(&img.id) {
-            if self.image_anim_frame.get(&img.id).copied() != Some(frame_idx) {
-                handle.set(make_color_image(frame_pixels), egui::TextureOptions::LINEAR);
-                self.image_anim_frame.insert(img.id, frame_idx);
-            }
-            return handle.id();
-        }
-        let color_image = make_color_image(frame_pixels);
-        let handle = ctx.load_texture(
-            format!("img_{}", img.id.0),
-            color_image,
-            egui::TextureOptions::LINEAR,
+fn paint_pdf_preview_bg(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    pkey: &(String, u32),
+    ui_state: &mut UiState,
+) {
+    if let Some(tex) = ui_state.pdf_preview_textures.get(pkey) {
+        painter.image(
+            tex.id(),
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
         );
-        let id = handle.id();
-        self.image_textures.insert(img.id, handle);
-        self.image_anim_frame.insert(img.id, frame_idx);
-        id
+    } else if !ui_state.pending_pdf_preview_requests.contains(pkey) {
+        ui_state.pending_pdf_preview_requests.push(pkey.clone());
+    }
+}
+
+fn paint_thumb_summary(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    corner_r: f32,
+    stroke_w: f32,
+    thumb: &ThumbnailSummary,
+    ui_state: &mut UiState,
+) {
+    let [r, g, b, _] = thumb.background_rgba;
+    painter.rect_filled(rect, corner_r, egui::Color32::from_rgb(r, g, b));
+    if let Some(pkey) = &thumb.pdf_bg_key {
+        paint_pdf_preview_bg(painter, rect, pkey, ui_state);
+    }
+    let sx = rect.width() / thumb.page_width_pt.max(1.0);
+    let sy = rect.height() / thumb.page_height_pt.max(1.0);
+    for (col, pts) in &thumb.stroke_polylines {
+        if pts.len() < 2 {
+            continue;
+        }
+        let mapped: Vec<egui::Pos2> = pts
+            .iter()
+            .map(|p| egui::pos2(rect.min.x + p.0 * sx, rect.min.y + p.1 * sy))
+            .collect();
+        painter.add(egui::Shape::line(
+            mapped,
+            egui::Stroke::new(stroke_w, egui::Color32::from_rgb(col[0], col[1], col[2])),
+        ));
+    }
+}
+
+fn paint_canvas_color_swatches(ui: &mut egui::Ui, current: CanvasColor) -> Option<CanvasColor> {
+    let mut picked = None;
+    for c in CanvasColor::ALL {
+        let col = to_color32(c.accent_color());
+        let (sr, sresp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+        ui.painter().circle_filled(sr.center(), 7.0, col);
+        if current == c {
+            ui.painter().circle_stroke(
+                sr.center(),
+                8.5,
+                egui::Stroke::new(1.5, egui::Color32::WHITE),
+            );
+        }
+        if sresp.clicked() {
+            picked = Some(c);
+        }
+    }
+    picked
+}
+
+#[cfg_attr(target_os = "android", allow(unused_variables))]
+fn trigger_insert_image(controller: &mut CanvasController, ui_state: &mut UiState) {
+    ui_state.request_pick_image = true;
+    #[cfg(not(target_os = "android"))]
+    {
+        let sample = ImageItem::new_placeholder_sample(
+            controller.id_gen.next_image_id(),
+            80.0,
+            110.0,
+        );
+        let p_idx = controller.current_page_idx;
+        controller.undo_stack.execute(
+            EditCommand::AddElements {
+                page_idx: p_idx,
+                strokes: vec![],
+                text_boxes: vec![],
+                images: vec![sample],
+                sticky_notes: vec![],
+            },
+            &mut controller.document,
+        );
     }
 }
 
@@ -1734,9 +1746,6 @@ fn render_pane_overlays(
                 egui::pos2(psx1 / density, psy1 / density) + pane_offset_dp,
             ))
         };
-        if controller.selected_sticky.is_none() {
-            ui_state.last_auto_focused_sticky_id = None;
-        }
         if controller.selected_text_box.is_none() {
             ui_state.last_auto_focused_text_id = None;
         }
@@ -2777,8 +2786,10 @@ fn render_obsidian_canvas_overlay(
                         let meta_opt = ui_state
                             .cached_all_notes
                             .iter()
-                            .find(|n| n.note_id == *note_id);
+                            .find(|n| n.note_id == *note_id)
+                            .cloned();
                         let display_title = meta_opt
+                            .as_ref()
                             .map(|m| m.title.as_str())
                             .unwrap_or(title_cache.as_str());
                         let hdr_clip = pane_clip_dp.intersect(bar_rect);
@@ -2814,47 +2825,15 @@ fn render_obsidian_canvas_overlay(
                             egui::Sense::click_and_drag(),
                         );
                         let tp = b_ui.painter_at(thumb_rect);
-                        if let Some(thumb) = ui_state.cached_thumbs.get(note_id) {
-                            let [r, g, b, _] = thumb.background_rgba;
-                            tp.rect_filled(thumb_rect, thumb_corner, egui::Color32::from_rgb(r, g, b));
-                            if let Some(pkey) = &thumb.pdf_bg_key {
-                                if let Some(tex) = ui_state.pdf_preview_textures.get(pkey) {
-                                    tp.image(
-                                        tex.id(),
-                                        thumb_rect,
-                                        egui::Rect::from_min_max(
-                                            egui::pos2(0.0, 0.0),
-                                            egui::pos2(1.0, 1.0),
-                                        ),
-                                        egui::Color32::WHITE,
-                                    );
-                                } else if !ui_state.pending_pdf_preview_requests.contains(pkey) {
-                                    ui_state.pending_pdf_preview_requests.push(pkey.clone());
-                                }
-                            }
-                            let sx = thumb_rect.width() / thumb.page_width_pt.max(1.0);
-                            let sy = thumb_rect.height() / thumb.page_height_pt.max(1.0);
-                            for (col, pts) in &thumb.stroke_polylines {
-                                if pts.len() < 2 {
-                                    continue;
-                                }
-                                let mapped: Vec<egui::Pos2> = pts
-                                    .iter()
-                                    .map(|pt| {
-                                        egui::pos2(
-                                            thumb_rect.min.x + pt.0 * sx,
-                                            thumb_rect.min.y + pt.1 * sy,
-                                        )
-                                    })
-                                    .collect();
-                                tp.add(egui::Shape::line(
-                                    mapped,
-                                    egui::Stroke::new(
-                                        (1.1 * z).max(0.5),
-                                        egui::Color32::from_rgb(col[0], col[1], col[2]),
-                                    ),
-                                ));
-                            }
+                        if let Some(thumb) = ui_state.cached_thumbs.get(note_id).cloned() {
+                            paint_thumb_summary(
+                                &tp,
+                                thumb_rect,
+                                thumb_corner,
+                                (1.1 * z).max(0.5),
+                                &thumb,
+                                ui_state,
+                            );
                         } else {
                             tp.rect_filled(
                                 thumb_rect,
@@ -3085,33 +3064,18 @@ fn render_obsidian_canvas_overlay(
                                     &mut controller.document,
                                 );
                             }
-                            for c in CanvasColor::ALL {
-                                let col = to_color32(c.accent_color());
-                                let (sr, sresp) = ui.allocate_exact_size(
-                                    egui::vec2(18.0, 18.0),
-                                    egui::Sense::click(),
+                            if let Some(c) = paint_canvas_color_swatches(ui, edge_clone.color) {
+                                let before = controller.document.canvas_board.clone();
+                                let mut after = before.clone();
+                                if let Some(slot) =
+                                    after.edges.iter_mut().find(|e| e.id == sel_edge_id)
+                                {
+                                    slot.color = c;
+                                }
+                                controller.undo_stack.execute(
+                                    EditCommand::UpdateCanvas { before, after },
+                                    &mut controller.document,
                                 );
-                                ui.painter().circle_filled(sr.center(), 7.0, col);
-                                if edge_clone.color == c {
-                                    ui.painter().circle_stroke(
-                                        sr.center(),
-                                        8.5,
-                                        egui::Stroke::new(1.5, egui::Color32::WHITE),
-                                    );
-                                }
-                                if sresp.clicked() {
-                                    let before = controller.document.canvas_board.clone();
-                                    let mut after = before.clone();
-                                    if let Some(slot) =
-                                        after.edges.iter_mut().find(|e| e.id == sel_edge_id)
-                                    {
-                                        slot.color = c;
-                                    }
-                                    controller.undo_stack.execute(
-                                        EditCommand::UpdateCanvas { before, after },
-                                        &mut controller.document,
-                                    );
-                                }
                             }
                             if icon_pill_btn(
                                 ui,
@@ -3153,31 +3117,16 @@ fn render_obsidian_canvas_overlay(
                 .show(ctx, |ui| {
                     inspector_frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            for c in CanvasColor::ALL {
-                                let col = to_color32(c.accent_color());
-                                let (sr, sresp) = ui.allocate_exact_size(
-                                    egui::vec2(18.0, 18.0),
-                                    egui::Sense::click(),
+                            if let Some(c) = paint_canvas_color_swatches(ui, node_clone.color) {
+                                let before = controller.document.canvas_board.clone();
+                                let mut after = before.clone();
+                                if let Some(slot) = after.node_mut(sel_node_id) {
+                                    slot.color = c;
+                                }
+                                controller.undo_stack.execute(
+                                    EditCommand::UpdateCanvas { before, after },
+                                    &mut controller.document,
                                 );
-                                ui.painter().circle_filled(sr.center(), 7.0, col);
-                                if node_clone.color == c {
-                                    ui.painter().circle_stroke(
-                                        sr.center(),
-                                        8.5,
-                                        egui::Stroke::new(1.5, egui::Color32::WHITE),
-                                    );
-                                }
-                                if sresp.clicked() {
-                                    let before = controller.document.canvas_board.clone();
-                                    let mut after = before.clone();
-                                    if let Some(slot) = after.node_mut(sel_node_id) {
-                                        slot.color = c;
-                                    }
-                                    controller.undo_stack.execute(
-                                        EditCommand::UpdateCanvas { before, after },
-                                        &mut controller.document,
-                                    );
-                                }
                             }
                             if let CanvasNodeKind::NoteLink { note_id, .. } = node_clone.kind {
                                 ui.separator();
@@ -3356,19 +3305,7 @@ fn render_page_manager_drawer(
                                     painter.rect_filled(thumb_rect, 3.0, to_color32(bg.fill_color()));
                                     if let Some(pdf_bg) = &page.pdf_background {
                                         let pkey = (pdf_bg.pdf_id.clone(), pdf_bg.page_index);
-                                        if let Some(tex) = ui_state.pdf_preview_textures.get(&pkey) {
-                                            painter.image(
-                                                tex.id(),
-                                                thumb_rect,
-                                                egui::Rect::from_min_max(
-                                                    egui::pos2(0.0, 0.0),
-                                                    egui::pos2(1.0, 1.0),
-                                                ),
-                                                egui::Color32::WHITE,
-                                            );
-                                        } else if !ui_state.pending_pdf_preview_requests.contains(&pkey) {
-                                            ui_state.pending_pdf_preview_requests.push(pkey);
-                                        }
+                                        paint_pdf_preview_bg(&painter, thumb_rect, &pkey, ui_state);
                                     }
                                     painter.rect_stroke(
                                         thumb_rect,
@@ -3566,6 +3503,242 @@ fn render_page_manager_drawer(
                 }
             });
         });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_subject_row(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    ui_state: &mut UiState,
+    subj: &Subject,
+    owner_div: Option<i64>,
+    indent_dp: f32,
+    group_ids: &[i64],
+    s_pos: usize,
+    row_step_dp: f32,
+    dragged_subj_id: Option<i64>,
+    prev_drop_div: Option<i64>,
+    dividers: &[Divider],
+    subjects: &mut Vec<Subject>,
+) {
+    let dot = ColorRgba::from_hex(&subj.color_hex)
+        .map(to_color32)
+        .unwrap_or(egui::Color32::LIGHT_BLUE);
+    let is_picked_s = dragged_subj_id == Some(subj.id);
+    let lift_s = ctx.animate_bool_with_time(
+        egui::Id::unique(("subj_lift", subj.id)),
+        is_picked_s,
+        0.16,
+    );
+    let y_shift_s = if let Some((drag_id, _, acc)) = ui_state.library_drag_subject {
+        if drag_id == subj.id { acc } else { 0.0 }
+    } else {
+        0.0
+    };
+    ui.push_id(("subj_row", subj.id), |ui| {
+        let is_sel_subj = ui_state.library_filter == LibraryFilter::Subject(subj.id);
+        let subj_tint = egui::Color32::from_rgba_unmultiplied(
+            dot.r(),
+            dot.g(),
+            dot.b(),
+            if is_sel_subj { 78 } else { 38 },
+        );
+        let card_fill = if lift_s > 0.01 {
+            subj_tint.lerp_to_gamma(
+                egui::Color32::from_rgba_unmultiplied(dot.r(), dot.g(), dot.b(), 140),
+                lift_s * 0.45,
+            )
+        } else {
+            subj_tint
+        };
+        let frame_stroke = if lift_s > 0.01 {
+            egui::Stroke::new(
+                1.2 * lift_s,
+                egui::Color32::from_rgba_unmultiplied(52, 138, 248, (210.0 * lift_s) as u8),
+            )
+        } else {
+            egui::Stroke::NONE
+        };
+        let shadow = if lift_s > 0.01 {
+            egui::epaint::Shadow {
+                offset: [0, (4.0 * lift_s) as i8],
+                blur: (10.0 * lift_s) as u8,
+                spread: 0,
+                color: egui::Color32::from_black_alpha((90.0 * lift_s) as u8),
+            }
+        } else {
+            egui::epaint::Shadow::NONE
+        };
+        let row_frame = egui::Frame::NONE
+            .fill(card_fill)
+            .stroke(frame_stroke)
+            .shadow(shadow)
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(4, 2));
+        ui.add_space((y_shift_s * 0.35).clamp(-10.0, 10.0));
+        row_frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if indent_dp > 0.0 {
+                    ui.add_space(indent_dp);
+                }
+                let drag_s = ui.add_sized(
+                    [20.0, 20.0],
+                    egui::Label::new(
+                        egui::RichText::new("::").monospace().color(if lift_s > 0.01 {
+                            egui::Color32::from_rgb(80, 160, 255)
+                        } else {
+                            ui.visuals().weak_text_color()
+                        }),
+                    )
+                    .sense(egui::Sense::drag()),
+                );
+                if drag_s.drag_started() {
+                    ui_state.library_drag_subject = Some((subj.id, owner_div, 0.0));
+                }
+                if drag_s.dragged() {
+                    let dy = drag_s.drag_delta().y;
+                    if let Some((drag_id, _, ref mut acc)) = ui_state.library_drag_subject {
+                        if drag_id == subj.id {
+                            *acc += dy;
+                            let swap_to = if *acc >= row_step_dp && s_pos + 1 < group_ids.len() {
+                                *acc -= row_step_dp;
+                                Some(s_pos + 1)
+                            } else if *acc <= -row_step_dp && s_pos > 0 {
+                                *acc += row_step_dp;
+                                Some(s_pos - 1)
+                            } else {
+                                None
+                            };
+                            if let Some(target_pos) = swap_to {
+                                let mut new_ids = group_ids.to_vec();
+                                new_ids.swap(s_pos, target_pos);
+                                for (ord, id_val) in new_ids.iter().enumerate() {
+                                    if let Some(m) = subjects.iter_mut().find(|x| x.id == *id_val) {
+                                        m.sort_order = ord as i32;
+                                    }
+                                }
+                                subjects.sort_by_key(|x| (x.divider_id, x.sort_order, x.id));
+                                ui_state.cached_subjects = subjects.clone();
+                                ui_state.pending_reorder_subjects = Some((owner_div, new_ids));
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                if drag_s.drag_stopped() {
+                    if let Some(target_id) = prev_drop_div {
+                        if Some(target_id) != owner_div {
+                            let mut target_ids: Vec<i64> = subjects
+                                .iter()
+                                .filter(|s| s.divider_id == Some(target_id) && s.id != subj.id)
+                                .map(|s| s.id)
+                                .collect();
+                            target_ids.push(subj.id);
+                            if let Some(m) = subjects.iter_mut().find(|x| x.id == subj.id) {
+                                m.divider_id = Some(target_id);
+                                m.sort_order = (target_ids.len() - 1) as i32;
+                            }
+                            subjects.sort_by_key(|x| (x.divider_id, x.sort_order, x.id));
+                            ui_state.cached_subjects = subjects.clone();
+                            ui_state.pending_reorder_subjects = Some((Some(target_id), target_ids));
+                            if let Some(td) = dividers.iter().find(|d| d.id == target_id) {
+                                if td.collapsed {
+                                    ui_state.pending_toggle_divider = Some(target_id);
+                                }
+                            }
+                        }
+                    }
+                    ui_state.library_drag_subject = None;
+                }
+
+                let ren_subj_id = egui::Id::unique("lib_rename_subj");
+                let mut ren_subj: Option<(i64, String)> =
+                    ctx.data(|d| d.get_temp(ren_subj_id).unwrap_or(None));
+                if matches!(&ren_subj, Some((id, _)) if *id == subj.id) {
+                    let mut buf = ren_subj.as_ref().unwrap().1.clone();
+                    let ed = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(110.0));
+                    if ed.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        let trimmed = buf.trim();
+                        if !trimmed.is_empty() {
+                            ui_state.pending_rename_subject = Some((subj.id, trimmed.to_string()));
+                            if let Some(m) =
+                                ui_state.cached_subjects.iter_mut().find(|x| x.id == subj.id)
+                            {
+                                m.name = trimmed.to_string();
+                            }
+                        }
+                        ren_subj = None;
+                    } else {
+                        ren_subj = Some((subj.id, buf));
+                    }
+                    ctx.data_mut(|d| d.insert_temp(ren_subj_id, ren_subj));
+                } else {
+                    let s_resp = ui.selectable_label(is_sel_subj, &subj.name);
+                    if s_resp.double_clicked() {
+                        ctx.data_mut(|d| {
+                            d.insert_temp(ren_subj_id, Some((subj.id, subj.name.clone())))
+                        });
+                    } else if s_resp.clicked() {
+                        ui_state.library_filter = LibraryFilter::Subject(subj.id);
+                        ui_state.library_needs_refresh = true;
+                    }
+                }
+
+                let cp_id = egui::Id::unique("lib_color_picker_subj");
+                let mut open_subj: Option<i64> = ctx.data(|d| d.get_temp(cp_id).unwrap_or(None));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (dot_r, dot_resp) =
+                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                    ui.painter().circle_filled(dot_r.center(), 6.0, dot);
+                    ui.painter().circle_stroke(
+                        dot_r.center(),
+                        6.0,
+                        egui::Stroke::new(1.0, egui::Color32::from_white_alpha(160)),
+                    );
+                    if dot_resp.on_hover_text("Change subject color").clicked() {
+                        open_subj = if open_subj == Some(subj.id) {
+                            None
+                        } else {
+                            Some(subj.id)
+                        };
+                        ctx.data_mut(|d| d.insert_temp(cp_id, open_subj));
+                    }
+                });
+            });
+        });
+
+        let cp_id = egui::Id::unique("lib_color_picker_subj");
+        let open_subj: Option<i64> = ctx.data(|d| d.get_temp(cp_id).unwrap_or(None));
+        if open_subj == Some(subj.id) {
+            ui.horizontal(|ui| {
+                ui.add_space(if indent_dp > 0.0 { 28.0 } else { 16.0 });
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for hex in [
+                    "#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899", "#06B6D4",
+                    "#64748B",
+                ] {
+                    let sw_col = ColorRgba::from_hex(hex)
+                        .map(to_color32)
+                        .unwrap_or(egui::Color32::from_rgb(59, 130, 246));
+                    let (sr, sresp) =
+                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                    ui.painter().circle_filled(sr.center(), 6.5, sw_col);
+                    if sresp.clicked() {
+                        ui_state.pending_update_subject_color = Some((subj.id, hex.to_string()));
+                        if let Some(m) =
+                            ui_state.cached_subjects.iter_mut().find(|x| x.id == subj.id)
+                        {
+                            m.color_hex = hex.to_string();
+                        }
+                        ctx.data_mut(|d| d.insert_temp::<Option<i64>>(cp_id, None));
+                    }
+                }
+            });
+        }
+        if lift_s > 0.01 && lift_s < 0.99 {
+            ctx.request_repaint();
+        }
+    });
 }
 
 fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState) {
@@ -3857,316 +4030,21 @@ fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState) {
                                 else {
                                     continue;
                                 };
-                                let dot = ColorRgba::from_hex(&subj.color_hex)
-                                    .map(to_color32)
-                                    .unwrap_or(egui::Color32::LIGHT_BLUE);
-                                let is_picked_s = dragged_subj_id == Some(subj.id);
-                                let lift_s = ctx.animate_bool_with_time(
-                                    egui::Id::unique(("subj_lift", subj.id)),
-                                    is_picked_s,
-                                    0.16,
+                                render_subject_row(
+                                    ui,
+                                    ctx,
+                                    ui_state,
+                                    &subj,
+                                    Some(div.id),
+                                    12.0,
+                                    &group_ids,
+                                    s_pos,
+                                    row_step_dp,
+                                    dragged_subj_id,
+                                    prev_drop_div,
+                                    &dividers,
+                                    &mut subjects,
                                 );
-                                let y_shift_s =
-                                    if let Some((drag_id, _, acc)) = ui_state.library_drag_subject {
-                                        if drag_id == subj.id { acc } else { 0.0 }
-                                    } else {
-                                        0.0
-                                    };
-                                ui.push_id(("subj_row", subj.id), |ui| {
-                                    let is_sel_subj_bg = ui_state.library_filter
-                                        == LibraryFilter::Subject(subj.id);
-                                    let subj_tint = egui::Color32::from_rgba_unmultiplied(
-                                        dot.r(),
-                                        dot.g(),
-                                        dot.b(),
-                                        if is_sel_subj_bg { 78 } else { 38 },
-                                    );
-                                    let card_fill = if lift_s > 0.01 {
-                                        subj_tint.lerp_to_gamma(
-                                            egui::Color32::from_rgba_unmultiplied(dot.r(), dot.g(), dot.b(), 140),
-                                            lift_s * 0.45,
-                                        )
-                                    } else {
-                                        subj_tint
-                                    };
-                                    let frame_stroke = if lift_s > 0.01 {
-                                        egui::Stroke::new(
-                                            1.2 * lift_s,
-                                            egui::Color32::from_rgba_unmultiplied(
-                                                52,
-                                                138,
-                                                248,
-                                                (210.0 * lift_s) as u8,
-                                            ),
-                                        )
-                                    } else {
-                                        egui::Stroke::NONE
-                                    };
-                                    let shadow = if lift_s > 0.01 {
-                                        egui::epaint::Shadow {
-                                            offset: [0, (4.0 * lift_s) as i8],
-                                            blur: (10.0 * lift_s) as u8,
-                                            spread: 0,
-                                            color: egui::Color32::from_black_alpha(
-                                                (90.0 * lift_s) as u8,
-                                            ),
-                                        }
-                                    } else {
-                                        egui::epaint::Shadow::NONE
-                                    };
-                                    let row_frame = egui::Frame::NONE
-                                        .fill(card_fill)
-                                        .stroke(frame_stroke)
-                                        .shadow(shadow)
-                                        .corner_radius(egui::CornerRadius::same(6))
-                                        .inner_margin(egui::Margin::symmetric(4, 2));
-                                    ui.add_space((y_shift_s * 0.35).clamp(-10.0, 10.0));
-                                    row_frame.show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(12.0);
-                                            let drag_s = ui.add_sized(
-                                                [20.0, 20.0],
-                                                egui::Label::new(
-                                                    egui::RichText::new("::")
-                                                        .monospace()
-                                                        .color(if lift_s > 0.01 {
-                                                            egui::Color32::from_rgb(80, 160, 255)
-                                                        } else {
-                                                            ui.visuals().weak_text_color()
-                                                        }),
-                                                )
-                                                .sense(egui::Sense::drag()),
-                                            );
-                                            if drag_s.drag_started() {
-                                                ui_state.library_drag_subject =
-                                                    Some((subj.id, Some(div.id), 0.0));
-                                            }
-                                            if drag_s.dragged() {
-                                                let dy = drag_s.drag_delta().y;
-                                                if let Some((drag_id, _, ref mut acc)) =
-                                                    ui_state.library_drag_subject
-                                                {
-                                                    if drag_id == subj.id {
-                                                        *acc += dy;
-                                                        let mut new_ids = group_ids.clone();
-                                                        if *acc >= row_step_dp
-                                                            && s_pos + 1 < new_ids.len()
-                                                        {
-                                                            new_ids.swap(s_pos, s_pos + 1);
-                                                            *acc -= row_step_dp;
-                                                            for (ord, id_val) in
-                                                                new_ids.iter().enumerate()
-                                                            {
-                                                                if let Some(m) = subjects
-                                                                    .iter_mut()
-                                                                    .find(|x| x.id == *id_val)
-                                                                {
-                                                                    m.sort_order = ord as i32;
-                                                                }
-                                                            }
-                                                            subjects.sort_by_key(|x| {
-                                                                (x.divider_id, x.sort_order, x.id)
-                                                            });
-                                                            ui_state.cached_subjects =
-                                                                subjects.clone();
-                                                            ui_state.pending_reorder_subjects =
-                                                                Some((Some(div.id), new_ids));
-                                                        } else if *acc <= -row_step_dp && s_pos > 0
-                                                        {
-                                                            new_ids.swap(s_pos, s_pos - 1);
-                                                            *acc += row_step_dp;
-                                                            for (ord, id_val) in
-                                                                new_ids.iter().enumerate()
-                                                            {
-                                                                if let Some(m) = subjects
-                                                                    .iter_mut()
-                                                                    .find(|x| x.id == *id_val)
-                                                                {
-                                                                    m.sort_order = ord as i32;
-                                                                }
-                                                            }
-                                                            subjects.sort_by_key(|x| {
-                                                                (x.divider_id, x.sort_order, x.id)
-                                                            });
-                                                            ui_state.cached_subjects =
-                                                                subjects.clone();
-                                                            ui_state.pending_reorder_subjects =
-                                                                Some((Some(div.id), new_ids));
-                                                        }
-                                                    }
-                                                }
-                                                ctx.request_repaint();
-                                            }
-                                            if drag_s.drag_stopped() {
-                                                if let Some(target_id) = prev_drop_div {
-                                                    if target_id != div.id {
-                                                        let mut target_ids: Vec<i64> = subjects
-                                                            .iter()
-                                                            .filter(|s| {
-                                                                s.divider_id == Some(target_id)
-                                                                    && s.id != subj.id
-                                                            })
-                                                            .map(|s| s.id)
-                                                            .collect();
-                                                        target_ids.push(subj.id);
-                                                        if let Some(m) = subjects
-                                                            .iter_mut()
-                                                            .find(|x| x.id == subj.id)
-                                                        {
-                                                            m.divider_id = Some(target_id);
-                                                            m.sort_order =
-                                                                (target_ids.len() - 1) as i32;
-                                                        }
-                                                        subjects.sort_by_key(|x| {
-                                                            (x.divider_id, x.sort_order, x.id)
-                                                        });
-                                                        ui_state.cached_subjects = subjects.clone();
-                                                        ui_state.pending_reorder_subjects =
-                                                            Some((Some(target_id), target_ids));
-                                                        if let Some(td) = dividers
-                                                            .iter()
-                                                            .find(|d| d.id == target_id)
-                                                        {
-                                                            if td.collapsed {
-                                                                ui_state.pending_toggle_divider =
-                                                                    Some(target_id);
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                ui_state.library_drag_subject = None;
-                                            }
-                                            let is_sel_subj = ui_state.library_filter
-                                                == LibraryFilter::Subject(subj.id);
-                                            let ren_subj_id = egui::Id::unique("lib_rename_subj");
-                                            let mut ren_subj: Option<(i64, String)> =
-                                                ctx.data(|d| {
-                                                    d.get_temp(ren_subj_id).unwrap_or(None)
-                                                });
-                                            if matches!(&ren_subj, Some((id, _)) if *id == subj.id) {
-                                                let mut buf = ren_subj.as_ref().unwrap().1.clone();
-                                                let ed = ui.add(
-                                                    egui::TextEdit::singleline(&mut buf)
-                                                        .desired_width(110.0),
-                                                );
-                                                if ed.lost_focus()
-                                                    || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                                {
-                                                    let trimmed = buf.trim();
-                                                    if !trimmed.is_empty() {
-                                                        ui_state.pending_rename_subject =
-                                                            Some((subj.id, trimmed.to_string()));
-                                                        if let Some(m) = ui_state
-                                                            .cached_subjects
-                                                            .iter_mut()
-                                                            .find(|x| x.id == subj.id)
-                                                        {
-                                                            m.name = trimmed.to_string();
-                                                        }
-                                                    }
-                                                    ren_subj = None;
-                                                } else {
-                                                    ren_subj = Some((subj.id, buf));
-                                                }
-                                                ctx.data_mut(|d| {
-                                                    d.insert_temp(ren_subj_id, ren_subj)
-                                                });
-                                            } else {
-                                                let s_resp =
-                                                    ui.selectable_label(is_sel_subj, &subj.name);
-                                                if s_resp.double_clicked() {
-                                                    ctx.data_mut(|d| {
-                                                        d.insert_temp(
-                                                            ren_subj_id,
-                                                            Some((subj.id, subj.name.clone())),
-                                                        )
-                                                    });
-                                                } else if s_resp.clicked() {
-                                                    ui_state.library_filter =
-                                                        LibraryFilter::Subject(subj.id);
-                                                    ui_state.library_needs_refresh = true;
-                                                }
-                                            }
-                                            let cp_id = egui::Id::unique("lib_color_picker_subj");
-                                            let mut open_subj: Option<i64> =
-                                                ctx.data(|d| d.get_temp(cp_id).unwrap_or(None));
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    let (dot_r, dot_resp) = ui.allocate_exact_size(
-                                                        egui::vec2(18.0, 18.0),
-                                                        egui::Sense::click(),
-                                                    );
-                                                    ui.painter().circle_filled(
-                                                        dot_r.center(),
-                                                        6.0,
-                                                        dot,
-                                                    );
-                                                    ui.painter().circle_stroke(
-                                                        dot_r.center(),
-                                                        6.0,
-                                                        egui::Stroke::new(
-                                                            1.0,
-                                                            egui::Color32::from_white_alpha(160),
-                                                        ),
-                                                    );
-                                                    if dot_resp
-                                                        .on_hover_text("Change subject color")
-                                                        .clicked()
-                                                    {
-                                                        open_subj = if open_subj == Some(subj.id) {
-                                                            None
-                                                        } else {
-                                                            Some(subj.id)
-                                                        };
-                                                        ctx.data_mut(|d| {
-                                                            d.insert_temp(cp_id, open_subj)
-                                                        });
-                                                    }
-                                                },
-                                            );
-                                        });
-                                    });
-                                    let cp_id = egui::Id::unique("lib_color_picker_subj");
-                                    let open_subj: Option<i64> =
-                                        ctx.data(|d| d.get_temp(cp_id).unwrap_or(None));
-                                    if open_subj == Some(subj.id) {
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(28.0);
-                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                            for hex in [
-                                                "#3B82F6", "#10B981", "#F59E0B", "#EF4444",
-                                                "#8B5CF6", "#EC4899", "#06B6D4", "#64748B",
-                                            ] {
-                                                let sw_col = ColorRgba::from_hex(hex)
-                                                    .map(to_color32)
-                                                    .unwrap_or(egui::Color32::from_rgb(59, 130, 246));
-                                                let (sr, sresp) = ui.allocate_exact_size(
-                                                    egui::vec2(16.0, 16.0),
-                                                    egui::Sense::click(),
-                                                );
-                                                ui.painter().circle_filled(sr.center(), 6.5, sw_col);
-                                                if sresp.clicked() {
-                                                    ui_state.pending_update_subject_color =
-                                                        Some((subj.id, hex.to_string()));
-                                                    if let Some(m) = ui_state
-                                                        .cached_subjects
-                                                        .iter_mut()
-                                                        .find(|x| x.id == subj.id)
-                                                    {
-                                                        m.color_hex = hex.to_string();
-                                                    }
-                                                    ctx.data_mut(|d| {
-                                                        d.insert_temp::<Option<i64>>(cp_id, None)
-                                                    });
-                                                }
-                                            }
-                                        });
-                                    }
-                                    if lift_s > 0.01 && lift_s < 0.99 {
-                                        ctx.request_repaint();
-                                    }
-                                });
                             }
                         }
                     }
@@ -4179,111 +4057,21 @@ fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState) {
                         let Some(subj) = subjects.iter().find(|s| s.id == *sid).cloned() else {
                             continue;
                         };
-                        let is_picked_s = dragged_subj_id == Some(subj.id);
-                        let lift_s = ctx.animate_bool_with_time(
-                            egui::Id::unique(("subj_u_lift", subj.id)),
-                            is_picked_s,
-                            0.16,
+                        render_subject_row(
+                            ui,
+                            ctx,
+                            ui_state,
+                            &subj,
+                            None,
+                            0.0,
+                            &ungrouped_ids,
+                            s_pos,
+                            row_step_dp,
+                            dragged_subj_id,
+                            prev_drop_div,
+                            &dividers,
+                            &mut subjects,
                         );
-                        ui.push_id(("subj_ungrouped", subj.id), |ui| {
-                            let row_frame = egui::Frame::NONE
-                                .fill(if lift_s > 0.01 {
-                                    ui.visuals().widgets.inactive.bg_fill.lerp_to_gamma(
-                                        egui::Color32::from_rgba_unmultiplied(44, 128, 246, 220),
-                                        lift_s * 0.25,
-                                    )
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .corner_radius(egui::CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(4, 2));
-                            row_frame.show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let drag_s = ui.add_sized(
-                                        [20.0, 20.0],
-                                        egui::Label::new(
-                                            egui::RichText::new("::").monospace().weak(),
-                                        )
-                                        .sense(egui::Sense::drag()),
-                                    );
-                                    if drag_s.drag_started() {
-                                        ui_state.library_drag_subject = Some((subj.id, None, 0.0));
-                                    }
-                                    if drag_s.dragged() {
-                                        let dy = drag_s.drag_delta().y;
-                                        if let Some((drag_id, _, ref mut acc)) =
-                                            ui_state.library_drag_subject
-                                        {
-                                            if drag_id == subj.id {
-                                                *acc += dy;
-                                                let mut new_ids = ungrouped_ids.clone();
-                                                if *acc >= row_step_dp && s_pos + 1 < new_ids.len()
-                                                {
-                                                    new_ids.swap(s_pos, s_pos + 1);
-                                                    *acc -= row_step_dp;
-                                                    ui_state.pending_reorder_subjects =
-                                                        Some((None, new_ids));
-                                                } else if *acc <= -row_step_dp && s_pos > 0 {
-                                                    new_ids.swap(s_pos, s_pos - 1);
-                                                    *acc += row_step_dp;
-                                                    ui_state.pending_reorder_subjects =
-                                                        Some((None, new_ids));
-                                                }
-                                            }
-                                        }
-                                        ctx.request_repaint();
-                                    }
-                                    if drag_s.drag_stopped() {
-                                        if let Some(target_id) = prev_drop_div {
-                                            let mut target_ids: Vec<i64> = subjects
-                                                .iter()
-                                                .filter(|s| {
-                                                    s.divider_id == Some(target_id)
-                                                        && s.id != subj.id
-                                                })
-                                                .map(|s| s.id)
-                                                .collect();
-                                            target_ids.push(subj.id);
-                                            if let Some(m) =
-                                                subjects.iter_mut().find(|x| x.id == subj.id)
-                                            {
-                                                m.divider_id = Some(target_id);
-                                                m.sort_order = (target_ids.len() - 1) as i32;
-                                            }
-                                            subjects.sort_by_key(|x| {
-                                                (x.divider_id, x.sort_order, x.id)
-                                            });
-                                            ui_state.cached_subjects = subjects.clone();
-                                            ui_state.pending_reorder_subjects =
-                                                Some((Some(target_id), target_ids));
-                                            if let Some(td) =
-                                                dividers.iter().find(|d| d.id == target_id)
-                                            {
-                                                if td.collapsed {
-                                                    ui_state.pending_toggle_divider =
-                                                        Some(target_id);
-                                                }
-                                            }
-                                        }
-                                        ui_state.library_drag_subject = None;
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            ui_state.library_filter
-                                                == LibraryFilter::Subject(subj.id),
-                                            &subj.name,
-                                        )
-                                        .clicked()
-                                    {
-                                        ui_state.library_filter = LibraryFilter::Subject(subj.id);
-                                        ui_state.library_needs_refresh = true;
-                                    }
-                                });
-                            });
-                            if lift_s > 0.01 && lift_s < 0.99 {
-                                ctx.request_repaint();
-                            }
-                        });
                     }
                     if let (Some(_), Some(pos)) = (ui_state.library_drag_subject, pointer_pos) {
                         for (did, rect) in &div_rects {
@@ -4490,55 +4278,17 @@ fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState) {
                                         egui::Sense::click(),
                                     );
                                     let painter = ui.painter_at(thumb_rect);
-                                    if let Some(thumb) = ui_state.cached_thumbs.get(&note.note_id) {
-                                        let [r, g, b, _] = thumb.background_rgba;
-                                        painter.rect_filled(
+                                    if let Some(thumb) =
+                                        ui_state.cached_thumbs.get(&note.note_id).cloned()
+                                    {
+                                        paint_thumb_summary(
+                                            &painter,
                                             thumb_rect,
                                             6.0,
-                                            egui::Color32::from_rgb(r, g, b),
+                                            1.2,
+                                            &thumb,
+                                            ui_state,
                                         );
-                                        if let Some(pkey) = &thumb.pdf_bg_key {
-                                            if let Some(tex) =
-                                                ui_state.pdf_preview_textures.get(pkey)
-                                            {
-                                                painter.image(
-                                                    tex.id(),
-                                                    thumb_rect,
-                                                    egui::Rect::from_min_max(
-                                                        egui::pos2(0.0, 0.0),
-                                                        egui::pos2(1.0, 1.0),
-                                                    ),
-                                                    egui::Color32::WHITE,
-                                                );
-                                            } else if !ui_state
-                                                .pending_pdf_preview_requests
-                                                .contains(pkey)
-                                            {
-                                                ui_state
-                                                    .pending_pdf_preview_requests
-                                                    .push(pkey.clone());
-                                            }
-                                        }
-                                        let sx = thumb_rect.width() / thumb.page_width_pt.max(1.0);
-                                        let sy = thumb_rect.height() / thumb.page_height_pt.max(1.0);
-                                        for (col, pts) in &thumb.stroke_polylines {
-                                            let mapped: Vec<egui::Pos2> = pts
-                                                .iter()
-                                                .map(|p| {
-                                                    egui::pos2(
-                                                        thumb_rect.min.x + p.0 * sx,
-                                                        thumb_rect.min.y + p.1 * sy,
-                                                    )
-                                                })
-                                                .collect();
-                                            painter.add(egui::Shape::line(
-                                                mapped,
-                                                egui::Stroke::new(
-                                                    1.2,
-                                                    egui::Color32::from_rgb(col[0], col[1], col[2]),
-                                                ),
-                                            ));
-                                        }
                                     } else {
                                         painter.rect_filled(
                                             thumb_rect,
@@ -5477,26 +5227,7 @@ pub fn build_phase3_ui(
                                         )
                                         .clicked()
                                         {
-                                            ui_state.request_pick_image = true;
-                                            #[cfg(not(target_os = "android"))]
-                                            {
-                                                let sample = ImageItem::new_placeholder_sample(
-                                                    controller.id_gen.next_image_id(),
-                                                    80.0,
-                                                    110.0,
-                                                );
-                                                let p_idx = controller.current_page_idx;
-                                                controller.undo_stack.execute(
-                                                    EditCommand::AddElements {
-                                                        page_idx: p_idx,
-                                                        strokes: vec![],
-                                                        text_boxes: vec![],
-                                                        images: vec![sample],
-                                                        sticky_notes: vec![],
-                                                    },
-                                                    &mut controller.document,
-                                                );
-                                            }
+                                            trigger_insert_image(controller, ui_state);
                                         }
                                         if icon_pill_btn(
                                             ui,
@@ -5593,26 +5324,7 @@ pub fn build_phase3_ui(
                             if icon_menu_row(ui, Icon::Image, "Insert Image", false, dark).clicked()
                             {
                                 ui_state.show_insert_menu = false;
-                                ui_state.request_pick_image = true;
-                                #[cfg(not(target_os = "android"))]
-                                {
-                                    let sample = ImageItem::new_placeholder_sample(
-                                        controller.id_gen.next_image_id(),
-                                        80.0,
-                                        110.0,
-                                    );
-                                    let p_idx = controller.current_page_idx;
-                                    controller.undo_stack.execute(
-                                        EditCommand::AddElements {
-                                            page_idx: p_idx,
-                                            strokes: vec![],
-                                            text_boxes: vec![],
-                                            images: vec![sample],
-                                            sticky_notes: vec![],
-                                        },
-                                        &mut controller.document,
-                                    );
-                                }
+                                trigger_insert_image(controller, ui_state);
                             }
                             if icon_menu_row(ui, Icon::Sticky, "Sticky Note", false, dark).clicked()
                             {

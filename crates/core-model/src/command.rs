@@ -109,7 +109,7 @@ pub enum EditCommand {
 }
 
 fn replace_vec_items<T: Clone>(
-    vec: &mut Vec<T>,
+    vec: &mut [T],
     items: &[T],
     id_of: impl Fn(&T) -> u64,
 ) {

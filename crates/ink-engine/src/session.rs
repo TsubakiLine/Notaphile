@@ -148,8 +148,10 @@ impl CanvasController {
         let mut viewport = ViewportState::new(width_px, height_px, density);
         viewport.fit_page_width(document.max_page_width_pt(), 36.0);
 
-        let mut pen_style = StrokeStyle::default();
-        pen_style.note_brush = true;
+        let pen_style = StrokeStyle {
+            note_brush: true,
+            ..StrokeStyle::default()
+        };
         let pencil_style = StrokeStyle {
             tool: StrokeTool::Pencil,
             brush: BrushKind::GraphitePencil,
