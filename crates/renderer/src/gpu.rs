@@ -394,7 +394,7 @@ impl NotaphileRenderer {
             .formats
             .iter()
             .copied()
-            .find(|f| f.is_srgb())
+            .find(|f| !f.is_srgb())
             .unwrap_or(caps.formats[0]);
 
         // Lock swapchain strictly to display VSync (120Hz on Tab S10) so no frames are wasted.
