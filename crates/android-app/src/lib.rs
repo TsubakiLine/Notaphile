@@ -232,6 +232,8 @@ mod android_runtime {
         let mut resumed = false;
         let mut first_fit_done = false;
         let mut ui_captured_pointers: HashSet<i32> = HashSet::new();
+        let mut active_finger_downs: std::collections::HashMap<i32, ink_engine::MotionSample> =
+            std::collections::HashMap::new();
         let mut last_frame = Instant::now();
         let mut last_sample_instant = Instant::now();
         let mut last_edit_instant = Instant::now();
@@ -498,6 +500,34 @@ mod android_runtime {
                                 }
                             }
                             PointerAction::Down | PointerAction::PointerDown => {
+                                let is_finger = !sample.tool_type.is_stylus()
+                                    && sample.tool_type != ink_engine::ToolType::Mouse;
+                                if !in_library && is_finger {
+                                    active_finger_downs.insert(sample.pointer_id, sample);
+                                    if active_finger_downs.len() >= 2 {
+                                        // Release any finger previously captured by a canvas card
+                                        // so two-finger pinch-to-zoom works directly on cards.
+                                        let captured: Vec<i32> = active_finger_downs
+                                            .keys()
+                                            .copied()
+                                            .filter(|id| ui_captured_pointers.remove(id))
+                                            .collect();
+                                        for id in captured {
+                                            if let Some(prev) = active_finger_downs.get(&id) {
+                                                let mut cancel = *prev;
+                                                cancel.action = PointerAction::Cancel;
+                                                r.push_egui_pointer_event(&cancel);
+                                                workspace.route_sample(
+                                                    *prev,
+                                                    viewport_w,
+                                                    viewport_h,
+                                                );
+                                            }
+                                        }
+                                        workspace.route_sample(sample, viewport_w, viewport_h);
+                                        continue;
+                                    }
+                                }
                                 if in_library || r.hit_test_ui(sample.x_px, sample.y_px) {
                                     ui_captured_pointers.insert(sample.pointer_id);
                                     r.push_egui_pointer_event(&sample);
@@ -506,6 +536,9 @@ mod android_runtime {
                                 }
                             }
                             PointerAction::Move => {
+                                if !in_library && active_finger_downs.contains_key(&sample.pointer_id) {
+                                    active_finger_downs.insert(sample.pointer_id, sample);
+                                }
                                 if in_library || ui_captured_pointers.contains(&sample.pointer_id) {
                                     r.push_egui_pointer_event(&sample);
                                 } else {
@@ -515,6 +548,7 @@ mod android_runtime {
                             PointerAction::Up
                             | PointerAction::PointerUp
                             | PointerAction::Cancel => {
+                                active_finger_downs.remove(&sample.pointer_id);
                                 if ui_captured_pointers.remove(&sample.pointer_id) || in_library {
                                     r.push_egui_pointer_event(&sample);
                                 } else {
