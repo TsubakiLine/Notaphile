@@ -318,6 +318,10 @@ mod android_runtime {
                                     }
                                     workspace.primary.dirty_strokes = true;
                                     workspace.secondary.dirty_strokes = true;
+                                    workspace.primary.gestures.reset();
+                                    workspace.secondary.gestures.reset();
+                                    workspace.primary.palm_rejection.hover.active = false;
+                                    workspace.secondary.palm_rejection.hover.active = false;
                                     renderer = Some(r);
                                 }
                                 Err(err) => {
