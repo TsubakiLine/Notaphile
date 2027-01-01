@@ -768,9 +768,18 @@ fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
 }
 
 const COMPACT_BREAKPOINT_DP: f32 = 600.0;
+const SHORT_HEIGHT_BREAKPOINT_DP: f32 = 520.0;
 
 fn is_compact_screen(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < COMPACT_BREAKPOINT_DP
+}
+
+fn is_short_screen(ctx: &egui::Context) -> bool {
+    ctx.content_rect().height() < SHORT_HEIGHT_BREAKPOINT_DP
+}
+
+fn is_phone_screen(ctx: &egui::Context) -> bool {
+    is_compact_screen(ctx) || is_short_screen(ctx)
 }
 
 fn top_toolbar_bottom_y(ctx: &egui::Context) -> f32 {
@@ -884,8 +893,10 @@ fn render_hue_color_dock(
     frame: &egui::Frame,
 ) {
     let is_compact = is_compact_screen(ctx);
-    let slim_dock = ctx.content_rect().width() < 920.0;
-    if is_compact && ui_state.any_floating_panel_open() {
+    let is_short = is_short_screen(ctx);
+    let is_phone = is_phone_screen(ctx);
+    let slim_dock = ctx.content_rect().width() < 920.0 || is_short;
+    if is_phone && ui_state.any_floating_panel_open() {
         return;
     }
     let cur_style = controller.current_draw_style();
@@ -901,14 +912,16 @@ fn render_hue_color_dock(
     let is_hl = controller.active_tool == ActiveTool::Highlighter;
     let target_alpha = if is_hl { 0.40 } else { 1.0 };
     let compact_top_y = top_toolbar_bottom_y(ctx) + 6.0;
-    let dock_area = if is_compact {
+    let dock_area = if is_compact || is_short {
         egui::Area::new(egui::Id::unique("hue_color_dock"))
             .anchor(egui::Align2::LEFT_TOP, egui::vec2(6.0, compact_top_y))
     } else {
         egui::Area::new(egui::Id::unique("hue_color_dock"))
             .anchor(egui::Align2::LEFT_CENTER, egui::vec2(12.0, 44.0))
     };
-    let bar_h = if is_compact {
+    let bar_h = if is_short {
+        (ctx.content_rect().height() - compact_top_y - 110.0).clamp(52.0, 120.0)
+    } else if is_compact {
         (ctx.content_rect().height() - compact_top_y - 190.0).clamp(100.0, 175.0)
     } else {
         210.0
@@ -919,7 +932,9 @@ fn render_hue_color_dock(
     let dot_sz = if slim_dock { 15.0 } else { 16.0 };
     let dot_gap = if slim_dock { 3.0 } else { 4.0 };
     let dock_inner_w = 3.0 * dot_sz + 2.0 * dot_gap;
-    let dock_frame = if slim_dock {
+    let dock_frame = if is_short {
+        frame.clone().inner_margin(egui::Margin::symmetric(5, 4))
+    } else if slim_dock {
         frame.clone().inner_margin(egui::Margin::symmetric(5, 6))
     } else {
         frame.clone()
@@ -928,42 +943,100 @@ fn render_hue_color_dock(
     dock_area.show(ctx, |ui| {
             dock_frame.show(ui, |ui| {
                 ui.set_width(dock_inner_w);
+                if is_short {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                }
                 ui.vertical_centered(|ui| {
-                    let preview_sz = if slim_dock { 28.0 } else { 34.0 };
-                    let preview_r = if slim_dock { 12.0 } else { 14.0 };
-                    let (preview_rect, preview_resp) =
-                        ui.allocate_exact_size(egui::vec2(preview_sz, preview_sz), egui::Sense::click());
-                    let p = ui.painter();
-                    let preview_col = to_color32(controller.current_draw_style().color);
+                    let preview_sz = if is_short {
+                        22.0
+                    } else if slim_dock {
+                        28.0
+                    } else {
+                        34.0
+                    };
+                    let preview_r = if is_short {
+                        9.5
+                    } else if slim_dock {
+                        12.0
+                    } else {
+                        14.0
+                    };
                     let border_col = if ui_state.dark_mode {
                         egui::Color32::from_gray(190)
                     } else {
                         egui::Color32::from_gray(90)
                     };
-                    p.circle_filled(preview_rect.center(), preview_r, preview_col);
-                    p.circle_stroke(
-                        preview_rect.center(),
-                        preview_r,
-                        egui::Stroke::new(2.0, border_col),
-                    );
-                    if preview_resp.clicked() {
-                        ui_state.show_color_picker = !ui_state.show_color_picker;
-                        ui_state.hex_input = controller.current_draw_style().color.to_hex();
-                    }
+                    if is_short {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let (preview_rect, preview_resp) = ui.allocate_exact_size(
+                                egui::vec2(preview_sz, preview_sz),
+                                egui::Sense::click(),
+                            );
+                            let p = ui.painter();
+                            let preview_col = to_color32(controller.current_draw_style().color);
+                            p.circle_filled(preview_rect.center(), preview_r, preview_col);
+                            p.circle_stroke(
+                                preview_rect.center(),
+                                preview_r,
+                                egui::Stroke::new(2.0, border_col),
+                            );
+                            if preview_resp.clicked() {
+                                ui_state.show_color_picker = !ui_state.show_color_picker;
+                                ui_state.hex_input = controller.current_draw_style().color.to_hex();
+                            }
+                            if ui
+                                .add_sized(
+                                    egui::vec2(24.0, 22.0),
+                                    |ui: &mut egui::Ui| {
+                                        icon_only_btn(
+                                            ui,
+                                            Icon::Pipette,
+                                            ui_state.eyedropper_active,
+                                            true,
+                                            false,
+                                            ui_state.dark_mode,
+                                            "Eyedropper (tap canvas to pick color)",
+                                        )
+                                    },
+                                )
+                                .clicked()
+                            {
+                                ui_state.eyedropper_active = !ui_state.eyedropper_active;
+                            }
+                        });
+                    } else {
+                        let (preview_rect, preview_resp) = ui.allocate_exact_size(
+                            egui::vec2(preview_sz, preview_sz),
+                            egui::Sense::click(),
+                        );
+                        let p = ui.painter();
+                        let preview_col = to_color32(controller.current_draw_style().color);
+                        p.circle_filled(preview_rect.center(), preview_r, preview_col);
+                        p.circle_stroke(
+                            preview_rect.center(),
+                            preview_r,
+                            egui::Stroke::new(2.0, border_col),
+                        );
+                        if preview_resp.clicked() {
+                            ui_state.show_color_picker = !ui_state.show_color_picker;
+                            ui_state.hex_input = controller.current_draw_style().color.to_hex();
+                        }
 
-                    ui.add_space(2.0);
-                    if icon_only_btn(
-                        ui,
-                        Icon::Pipette,
-                        ui_state.eyedropper_active,
-                        true,
-                        false,
-                        ui_state.dark_mode,
-                        "Eyedropper (tap canvas to pick color)",
-                    )
-                    .clicked()
-                    {
-                        ui_state.eyedropper_active = !ui_state.eyedropper_active;
+                        ui.add_space(2.0);
+                        if icon_only_btn(
+                            ui,
+                            Icon::Pipette,
+                            ui_state.eyedropper_active,
+                            true,
+                            false,
+                            ui_state.dark_mode,
+                            "Eyedropper (tap canvas to pick color)",
+                        )
+                        .clicked()
+                        {
+                            ui_state.eyedropper_active = !ui_state.eyedropper_active;
+                        }
                     }
 
                     ui.add_space(4.0);
@@ -1528,15 +1601,15 @@ fn render_csp_brush_panel(
         ActiveTool::Pen | ActiveTool::Pencil
     );
 
-    let is_compact = is_compact_screen(ctx);
+    let is_compact = is_phone_screen(ctx);
     let screen = ctx.content_rect();
     let panel_w = if is_compact {
-        (screen.width() - 24.0).clamp(220.0, 320.0)
+        (screen.width() - if is_short_screen(ctx) { 120.0 } else { 24.0 }).clamp(220.0, 320.0)
     } else {
         244.0
     };
     let tool_prop_max_h = if is_compact {
-        (screen.height() - 340.0).clamp(140.0, 420.0)
+        (screen.height() - 180.0).clamp(120.0, 420.0)
     } else {
         580.0
     };
@@ -1862,15 +1935,15 @@ fn render_page_manager_drawer(
     frame: &egui::Frame,
     dark: bool,
 ) {
-    let is_compact = is_compact_screen(ctx);
+    let is_compact = is_phone_screen(ctx);
     let screen = ctx.content_rect();
     let drawer_w = if is_compact {
-        (screen.width() - 24.0).clamp(220.0, 320.0)
+        (screen.width() - if is_short_screen(ctx) { 120.0 } else { 24.0 }).clamp(220.0, 320.0)
     } else {
         258.0
     };
     let scroll_max_h = if is_compact {
-        (screen.height() - 180.0).clamp(180.0, 460.0)
+        (screen.height() - 160.0).clamp(120.0, 460.0)
     } else {
         460.0
     };
@@ -2696,6 +2769,8 @@ pub fn build_phase3_ui(
 
     let total_w_dp = (total_w_px / workspace.primary.viewport.density.max(0.5)).max(320.0);
     let is_compact = is_compact_screen(ctx);
+    let is_short = is_short_screen(ctx);
+    let is_phone = is_phone_screen(ctx);
     let screen_rect = ctx.content_rect();
     let compact_top_y = top_toolbar_bottom_y(ctx) + 6.0;
     let prev_panel_flags = ui_state.compact_panel_flags();
@@ -2722,7 +2797,9 @@ pub fn build_phase3_ui(
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {
                 top_frame.show(ui, |ui| {
-                    ui.set_width(if toolbar_scrollable {
+                    ui.set_width(if is_short {
+                        (screen_rect.width() - 68.0).max(280.0)
+                    } else if toolbar_scrollable {
                         (screen_rect.width() - 28.0).max(280.0)
                     } else {
                         (total_w_dp - 28.0).max(300.0)
@@ -3960,7 +4037,7 @@ pub fn build_phase3_ui(
 
         // Consolidated '+' Insert Popover (notes only; canvas uses Row 2 directly)
         if ui_state.show_insert_menu && !controller.document.obsidian_canvas {
-            let insert_area = if is_compact {
+            let insert_area = if is_phone {
                 egui::Area::new(egui::Id::unique("insert_popover"))
                     .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
             } else {
@@ -4001,9 +4078,16 @@ pub fn build_phase3_ui(
 
         // Consolidated '...' More / Options Popover
         if ui_state.show_more_menu {
-            let more_area = if is_compact {
+            let more_max_w = (screen_rect.width() - if is_short { 120.0 } else { 48.0 }).clamp(220.0, 300.0);
+            let more_max_h = (screen_rect.height() - 28.0).clamp(160.0, 420.0);
+            let more_frame = if is_phone {
+                popover_frame.clone().inner_margin(egui::Margin::symmetric(10, 8))
+            } else {
+                popover_frame.clone()
+            };
+            let more_area = if is_phone {
                 egui::Area::new(egui::Id::unique("more_popover"))
-                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             } else {
                 egui::Area::new(egui::Id::unique("more_popover"))
                     .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 84.0))
@@ -4011,14 +4095,32 @@ pub fn build_phase3_ui(
             more_area
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
-                    popover_frame.show(ui, |ui| {
-                        ui.set_min_width(if is_compact {
-                            (screen_rect.width() - 28.0).clamp(220.0, 320.0)
+                    more_frame.show(ui, |ui| {
+                        if is_phone {
+                            ui.set_width(more_max_w);
+                            ui.set_max_height(more_max_h);
                         } else {
-                            232.0
-                        });
+                            ui.set_min_width(232.0);
+                        }
                         ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.spacing_mut().item_spacing.y = if is_phone { 1.0 } else { 2.0 };
+                            if is_phone {
+                                ui.horizontal(|ui| {
+                                    ui.strong("Note Options");
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if crate::icons::close_icon_btn(ui, dark, "Close")
+                                                .clicked()
+                                            {
+                                                ui_state.show_more_menu = false;
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.separator();
+                            }
+                            let mut render_more_body = |ui: &mut egui::Ui| {
                             // Status & Save
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -4183,6 +4285,23 @@ pub fn build_phase3_ui(
                             {
                                 *stylus_only = !*stylus_only;
                             }
+                            let undo_lbl = if controller.two_finger_undo_enabled {
+                                "2-Finger Tap Undo: On"
+                            } else {
+                                "2-Finger Tap Undo: Off"
+                            };
+                            if icon_menu_row(
+                                ui,
+                                Icon::Undo,
+                                undo_lbl,
+                                controller.two_finger_undo_enabled,
+                                dark,
+                            )
+                            .clicked()
+                            {
+                                controller.two_finger_undo_enabled =
+                                    !controller.two_finger_undo_enabled;
+                            }
                             let dark_row_resp = ui
                                 .allocate_ui_with_layout(
                                     egui::vec2(
@@ -4215,6 +4334,18 @@ pub fn build_phase3_ui(
                             {
                                 ui_state.show_hud = !ui_state.show_hud;
                             }
+                            };
+                            if is_phone {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("more_popover_vscroll")
+                                    .scroll_source(egui::scroll_area::ScrollSource::ALL)
+                                    .max_height((more_max_h - 48.0).max(96.0))
+                                    .show(ui, |ui| {
+                                        render_more_body(ui);
+                                    });
+                            } else {
+                                render_more_body(ui);
+                            }
                         });
                     });
                 });
@@ -4240,13 +4371,13 @@ pub fn build_phase3_ui(
     }
 
     let controller = workspace.active_mut();
-    if is_compact {
+    if is_phone {
         ui_state.enforce_compact_exclusivity(prev_panel_flags);
     }
 
     // Paper & Color Popovers
     if ui_state.show_paper_menu {
-        let paper_area = if is_compact {
+        let paper_area = if is_phone {
             egui::Area::new(egui::Id::unique("paper_popover"))
                 .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
                 .order(egui::Order::Foreground)
@@ -4435,7 +4566,7 @@ pub fn build_phase3_ui(
     }
 
     if ui_state.show_color_picker && controller.active_tool != ActiveTool::Eraser {
-        let color_area = if is_compact {
+        let color_area = if is_phone {
             egui::Area::new(egui::Id::unique("color_picker_popover"))
                 .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
                 .order(egui::Order::Foreground)
@@ -4552,17 +4683,18 @@ pub fn build_phase3_ui(
             format!("{:02}:{:02}", total_s / 60, total_s % 60)
         };
         let screen_h_dp = ctx.content_rect().height();
-        let top_offset = if is_compact { compact_top_y } else { 84.0_f32 };
-        let panel_w = if is_compact {
-            (screen_rect.width() - 24.0).clamp(240.0, 340.0)
+        let top_offset = if is_phone { compact_top_y } else { 84.0_f32 };
+        let h_margin = if is_short { 112.0 } else { 24.0 };
+        let panel_w = if is_phone {
+            (screen_rect.width() - h_margin).clamp(240.0, 420.0)
         } else {
             320.0_f32
         };
-        let panel_h = (screen_h_dp - top_offset - 12.0).max(260.0);
-        let rec_list_h = ((panel_h - 210.0) * 0.38).clamp(90.0, 260.0);
-        let transcript_h = (panel_h - 210.0 - rec_list_h).max(100.0);
+        let avail_h = (screen_h_dp - top_offset - 12.0).max(150.0);
+        let rec_list_h = ((avail_h - 210.0) * 0.38).clamp(90.0, 260.0);
+        let transcript_h = (avail_h - 210.0 - rec_list_h).max(100.0);
 
-        let audio_area = if is_compact {
+        let audio_area = if is_phone {
             egui::Area::new(egui::Id::unique("audio_replay_bar"))
                 .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top_offset))
                 .order(egui::Order::Foreground)
@@ -4574,9 +4706,13 @@ pub fn build_phase3_ui(
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
                     ui.set_width(panel_w);
-                    ui.set_min_height(panel_h);
+                    if is_phone {
+                        ui.set_max_height(avail_h);
+                    } else {
+                        ui.set_min_height(avail_h.max(260.0));
+                    }
                     ui.vertical(|ui| {
-                        // Header bar
+                        // Pinned header bar
                         ui.horizontal(|ui| {
                             ui.strong("Audio & Transcript");
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4595,37 +4731,60 @@ pub fn build_phase3_ui(
                         }
                         ui.separator();
 
+                        egui::ScrollArea::vertical()
+                            .id_salt("audio_panel_vscroll")
+                            .scroll_source(egui::scroll_area::ScrollSource::ALL)
+                            .max_height((avail_h - 44.0).max(96.0))
+                            .show(ui, |ui| {
                         // Transport controls
                         ui.horizontal_wrapped(|ui| {
-                            let rec_btn_lbl = match ui_state.audio_recording_status {
-                                RecordingStatus::Idle => "New Rec",
-                                RecordingStatus::Recording | RecordingStatus::Paused => "Stop",
-                            };
-                            if ui
-                                .selectable_label(
-                                    ui_state.audio_recording_status != RecordingStatus::Idle,
-                                    rec_btn_lbl,
-                                )
-                                .clicked()
+                            let is_rec = ui_state.audio_recording_status != RecordingStatus::Idle;
+                            if icon_pill_btn(
+                                ui,
+                                if is_rec { Icon::Stop } else { Icon::Record },
+                                Some(if is_rec { "Stop" } else { "Rec" }),
+                                is_rec,
+                                false,
+                                is_rec,
+                                dark,
+                                if is_rec { "Stop recording" } else { "Start recording" },
+                            )
+                            .clicked()
                             {
                                 ui_state.pending_audio_rec_toggle = true;
                             }
-                            if ui_state.audio_recording_status != RecordingStatus::Idle {
-                                let p_lbl = if ui_state.audio_recording_status == RecordingStatus::Paused {
-                                    "Resume"
-                                } else {
-                                    "Pause Rec"
-                                };
-                                if ui.button(p_lbl).clicked() {
+                            if is_rec {
+                                let is_paused =
+                                    ui_state.audio_recording_status == RecordingStatus::Paused;
+                                if icon_pill_btn(
+                                    ui,
+                                    if is_paused { Icon::Play } else { Icon::Pause },
+                                    Some(if is_paused { "Resume" } else { "Pause" }),
+                                    false,
+                                    is_paused,
+                                    false,
+                                    dark,
+                                    if is_paused { "Resume recording" } else { "Pause recording" },
+                                )
+                                .clicked()
+                                {
                                     ui_state.pending_audio_rec_pause = true;
                                 }
                             }
-                            let play_lbl = if ui_state.audio_playback_status == PlaybackStatus::Playing {
-                                "Pause"
-                            } else {
-                                "Play"
-                            };
-                            if ui.button(play_lbl).clicked() {
+                            let is_playing =
+                                ui_state.audio_playback_status == PlaybackStatus::Playing;
+                            if icon_pill_btn(
+                                ui,
+                                if is_playing { Icon::Pause } else { Icon::Play },
+                                Some(if is_playing { "Pause" } else { "Play" }),
+                                false,
+                                is_playing,
+                                false,
+                                dark,
+                                if is_playing { "Pause playback" } else { "Play recording" },
+                            )
+                            .clicked()
+                            {
                                 ui_state.pending_audio_play_toggle = true;
                             }
                             if ui.button("-10s").clicked() {
@@ -4972,6 +5131,7 @@ pub fn build_phase3_ui(
                                     ui_state.transcript_hold_state = None;
                                 }
                             });
+                            }); // end audio_panel_vscroll
                     });
                 });
             });
@@ -4979,7 +5139,7 @@ pub fn build_phase3_ui(
 
     // 6.5 PDF Import / Export & Share Modal
     if ui_state.show_export_dialog {
-        let export_area = if is_compact {
+        let export_area = if is_phone {
             egui::Area::new(egui::Id::unique("pdf_export_dialog"))
                 .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
                 .order(egui::Order::Foreground)
@@ -5141,7 +5301,7 @@ pub fn build_phase3_ui(
             });
     }
 
-    if is_compact {
+    if is_phone {
         ui_state.enforce_compact_exclusivity(prev_panel_flags);
     }
 }

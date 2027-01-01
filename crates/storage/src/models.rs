@@ -277,6 +277,8 @@ pub struct UserPreferences {
     pub auto_shape_enabled: bool,
     #[serde(default = "default_true")]
     pub stylus_only_drawing: bool,
+    #[serde(default = "default_true")]
+    pub two_finger_undo_enabled: bool,
     #[serde(default)]
     pub dark_mode: bool,
     #[serde(default = "default_true")]

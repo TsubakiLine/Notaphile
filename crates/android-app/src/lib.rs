@@ -43,6 +43,7 @@ mod android_runtime {
             pressure_curve: c.pressure_curve,
             auto_shape_enabled: c.auto_shape_enabled,
             stylus_only_drawing: c.palm_rejection.config.stylus_only_drawing,
+            two_finger_undo_enabled: c.two_finger_undo_enabled,
             dark_mode: ui.dark_mode,
             image_aspect_locked: ui.image_aspect_locked,
             eraser_mode: c.eraser_mode,
@@ -84,6 +85,7 @@ mod android_runtime {
             c.pressure_curve = prefs.pressure_curve;
             c.auto_shape_enabled = prefs.auto_shape_enabled;
             c.palm_rejection.config.stylus_only_drawing = prefs.stylus_only_drawing;
+            c.two_finger_undo_enabled = prefs.two_finger_undo_enabled;
             c.eraser_mode = prefs.eraser_mode;
             c.eraser_radius_pt = prefs.eraser_radius_pt;
         }

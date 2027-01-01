@@ -198,6 +198,7 @@ mod tests {
                 pressure_curve: core_model::PressureCurve::default(),
                 auto_shape_enabled: false,
                 stylus_only_drawing: true,
+                two_finger_undo_enabled: false,
                 dark_mode: true,
                 image_aspect_locked: false,
                 eraser_mode: core_model::EraserMode::Whole,

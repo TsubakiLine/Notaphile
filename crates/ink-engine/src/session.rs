@@ -86,6 +86,7 @@ pub struct CanvasController {
     pub eraser_radius_pt: f32,
     pub lasso_mode: LassoMode,
     pub auto_shape_enabled: bool,
+    pub two_finger_undo_enabled: bool,
     pub highlighter_straight_snap: bool,
     pub smoothing: u8,
     pub note_brush_smoothing: u8,
@@ -186,6 +187,7 @@ impl CanvasController {
             eraser_radius_pt: 12.0,
             lasso_mode: LassoMode::Freeform,
             auto_shape_enabled: true,
+            two_finger_undo_enabled: true,
             highlighter_straight_snap: true,
             smoothing: 25,
             note_brush_smoothing: 55,
@@ -1029,8 +1031,10 @@ impl CanvasController {
                                 .clamp_camera_to_document_for_mode(&self.document, self.scroll_mode);
                         }
                         GestureAction::TwoFingerTap => {
-                            self.pending_tap_action = Some(action);
-                            self.undo();
+                            if self.two_finger_undo_enabled {
+                                self.pending_tap_action = Some(action);
+                                self.undo();
+                            }
                         }
                         GestureAction::ThreeFingerTap => {
                             self.pending_tap_action = Some(action);

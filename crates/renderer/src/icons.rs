@@ -54,10 +54,14 @@ pub enum Icon {
     ChevronRight,
     ChevronDown,
     Close,
+    Record,
+    Pause,
+    Play,
+    Stop,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 43] = [
+    pub const ALL: [Icon; 47] = [
         Icon::ChevronLeft,
         Icon::Undo,
         Icon::Redo,
@@ -101,6 +105,10 @@ impl Icon {
         Icon::ChevronRight,
         Icon::ChevronDown,
         Icon::Close,
+        Icon::Record,
+        Icon::Pause,
+        Icon::Play,
+        Icon::Stop,
     ];
 }
 
@@ -544,6 +552,32 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Close => {
             line(painter, origin, s, 6.0, 6.0, 18.0, 18.0, st);
             line(painter, origin, s, 18.0, 6.0, 6.0, 18.0, st);
+        }
+        Icon::Record => {
+            let center = map_pt(origin, s, 12.0, 12.0);
+            painter.circle_stroke(center, 8.5 * s, st);
+            painter.circle_filled(center, 4.5 * s, color);
+        }
+        Icon::Pause => {
+            let r1 = Rect::from_min_max(map_pt(origin, s, 6.5, 5.0), map_pt(origin, s, 10.0, 19.0));
+            let r2 = Rect::from_min_max(map_pt(origin, s, 14.0, 5.0), map_pt(origin, s, 17.5, 19.0));
+            painter.rect_filled(r1, CornerRadius::same(1), color);
+            painter.rect_filled(r2, CornerRadius::same(1), color);
+        }
+        Icon::Play => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    map_pt(origin, s, 7.0, 5.0),
+                    map_pt(origin, s, 19.0, 12.0),
+                    map_pt(origin, s, 7.0, 19.0),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Stop => {
+            let r = Rect::from_min_max(map_pt(origin, s, 6.5, 6.5), map_pt(origin, s, 17.5, 17.5));
+            painter.rect_filled(r, CornerRadius::same(2), color);
         }
     }
 }
