@@ -1,58 +1,44 @@
 # Notaphile
 
-A lightweight, offline-first note-taking and infinite-canvas app for Android built with **Rust**, **wgpu**, and **egui**.
+A lightweight, offline-first note-taking and infinite-canvas app for Android built in **Rust**, **wgpu**, and **egui** (~13 MB release APK).
+
+## Highlights
+
+- **Small footprint:** ~13 MB release APK with compact binary note storage (`MessagePack` + SQLite).
+- **Versatile:** Combines handwritten notebooks, PDF annotation, rich typed notes, audio-synced transcripts, and an **Obsidian-style infinite canvas** in one app.
+- **Adaptive UI:** Full split-view workspace on tablets, plus a scrollable mobile layout for phones and foldables (portrait and landscape).
+- **Offline & private:** Local-first storage with no accounts, no telemetry, and no `INTERNET` permission.
 
 ## Features
 
-- Low-latency stylus inking with note brush, art brush, highlighter, and configurable eraser (part/whole, constant screen-size reticle)
-- Page-based notebooks with PDF import, multi-page background rendering, and high-resolution previews
-- Infinite canvas workspace with draggable cards, groups, images/GIFs, and linked notes
-- Multi-recording audio capture with synced playback and live on-device speech-to-text transcripts
-- Sticky notes, text boxes, eyedropper loupe, customizable favorite colors, and zoom lock
-- Library organization with drag-and-drop subjects, dividers, and per-subject color themes
-- Export to PDF and PNG via Android's Storage Access Framework and Share Sheet
+- **Inking & Markup:** Low-latency stylus/finger drawing, Note Brush + 8 Art Brushes (pressure curves, smoothing, width presets), pencil, highlighter (straight-line snap), partial/whole eraser toggle, auto-shapes, freeform/box lasso, laser pointer, zoom loupe, zoom lock, S Pen-only mode, and toggleable 2-finger tap undo.
+- **Obsidian-Style Infinite Canvas:** Spatial boards with draggable rich-text cards, color-coded groups, embedded images/GIFs, linked notes that jump straight into notebooks and back, directional labeled connecting edges, and grid snapping.
+- **Text & Media:** Rich text boxes (fonts, formatting, lists, interactive checklists), sticky notes, images/GIFs, and an eyedropper with saved/recent colors.
+- **Notebooks & PDFs:** Blank, ruled, grid, dotted, and Cornell templates (light/dark paper), Page Manager, PDF import/annotation, and PDF/PNG export via Android's Storage Access Framework and Share Sheet.
+- **Audio & Transcripts:** Multi-recording capture, scrubbable waveform, variable playback speed, stroke-synced replay dimming, and live on-device speech-to-text.
+- **Library:** Drag-and-drop subjects, collapsible dividers, color themes, favorites, trash, search, split view, and light/dark mode.
 
 ## Privacy & Permissions
 
-- **Minimal permissions:** Requests only `android.permission.RECORD_AUDIO` (for optional voice recording). No `INTERNET`, location, camera, or broad storage permissions.
-- **Offline-first & no telemetry:** All notes, PDFs, and recordings remain local on the device.
-- **File access:** Imports and exports go through Android's Storage Access Framework (`OpenDocument` / `CreateDocument`).
-- **Backups disabled:** `android:allowBackup="false"` is set to prevent unintended cloud or ADB backup of private notes and audio.
-- **No transcript logging:** Live speech-to-text transcripts are never written to Android logcat.
-
-## Prerequisites
-
-- Rust toolchain with the `aarch64-linux-android` target and `cargo-ndk`
-- Android SDK (API 35) and NDK `27.2.12479018`
-- JDK 17+
+- Only requests `android.permission.RECORD_AUDIO` (for optional voice recording).
+- `android:allowBackup="false"` prevents cloud/ADB backup of local notes and audio.
+- Imports/exports use Android's Storage Access Framework; live transcripts are never written to logcat.
 
 ## Building
 
-Run the Rust workspace checks and unit tests:
+Requires Rust (`aarch64-linux-android` + `cargo-ndk`), Android SDK (API 35), NDK `27.2.12479018`, and JDK 17+.
 
 ```bash
 cargo check --workspace
 cargo test --workspace
 ```
 
-Build the Android **debug** APK:
-
 ```bash
 cd android
-./gradlew assembleDebug
-```
-
-Build the Android **release** APK (R8/ProGuard enabled with JNI keep rules in `android/app/proguard-rules.pro`):
-
-```bash
-cd android
-./gradlew assembleRelease
+./gradlew assembleDebug    # debug APK
+./gradlew assembleRelease  # release APK (R8/ProGuard enabled)
 ```
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
-
-### Third-Party Attribution
-
-UI vector icons are inspired by [Lucide](https://lucide.dev/) (ISC License).
+[MIT License](LICENSE). UI vector icons are inspired by [Lucide](https://lucide.dev/) (ISC License).
