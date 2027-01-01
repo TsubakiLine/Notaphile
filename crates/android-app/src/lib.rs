@@ -54,12 +54,11 @@ mod android_runtime {
         if !prefs.recent_colors.is_empty() {
             ui.recent_colors = prefs.recent_colors.clone();
         }
-        if prefs.favorite_colors.len() == 4 {
+        if prefs.favorite_colors.len() >= 3 {
             ui.favorite_colors = [
                 prefs.favorite_colors[0],
                 prefs.favorite_colors[1],
                 prefs.favorite_colors[2],
-                prefs.favorite_colors[3],
             ];
         }
         if prefs.favorite_sizes.len() == 4 {

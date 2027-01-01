@@ -419,7 +419,15 @@ pub(super) fn render_obsidian_canvas_overlay(
                         );
                         if is_sel {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
+                                let btn_h = (header_h - 4.0).clamp(18.0, 32.0);
+                                if crate::icons::close_icon_btn_sized(
+                                    ui,
+                                    egui::vec2(btn_h, btn_h),
+                                    dark,
+                                    "Delete group",
+                                )
+                                .clicked()
+                                {
                                     delete_node_id = Some(node.id);
                                 }
                             });
@@ -631,7 +639,15 @@ pub(super) fn render_obsidian_canvas_overlay(
                                 bar_rect.shrink2(egui::vec2(pad, (2.0 * z).max(0.5))),
                             ));
                             hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
+                                let btn_h = (header_h - 4.0).clamp(18.0, 32.0);
+                                if crate::icons::close_icon_btn_sized(
+                                    ui,
+                                    egui::vec2(btn_h, btn_h),
+                                    dark,
+                                    "Delete node",
+                                )
+                                .clicked()
+                                {
                                     delete_node_id = Some(node.id);
                                 }
                             });
@@ -1100,7 +1116,15 @@ pub(super) fn render_obsidian_canvas_overlay(
                                 bar_rect.shrink2(egui::vec2(pad, (2.0 * z).max(0.5))),
                             ));
                             hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
+                                let btn_h = (header_h - 4.0).clamp(18.0, 32.0);
+                                if crate::icons::close_icon_btn_sized(
+                                    ui,
+                                    egui::vec2(btn_h, btn_h),
+                                    dark,
+                                    "Delete node",
+                                )
+                                .clicked()
+                                {
                                     delete_node_id = Some(node.id);
                                 }
                             });
@@ -1432,6 +1456,11 @@ pub(super) fn render_obsidian_canvas_overlay(
     }
 
     // Selected Node / Edge floating inspector bar (top-anchored clear of Android taskbar)
+    let is_compact = ctx.content_rect().width() < 600.0;
+    let compact_top_y = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::unique("top_toolbar_bottom_y")))
+        .unwrap_or(104.0)
+        + 6.0;
     let inspector_frame = toolbar_frame(ui_state.dark_mode);
     if let Some(sel_edge_id) = controller.selected_canvas_edge {
         if let Some(edge_clone) = controller
@@ -1442,18 +1471,21 @@ pub(super) fn render_obsidian_canvas_overlay(
             .find(|e| e.id == sel_edge_id)
             .cloned()
         {
+            let edge_offset_y = if is_compact { compact_top_y } else { 86.0 };
+            let edge_max_w = (ctx.content_rect().width() - 16.0).max(160.0);
             egui::Area::new(egui::Id::unique(("canvas_edge_inspector", pane_tag)))
-                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 86.0))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, edge_offset_y))
+                .constrain(true)
                 .order(egui::Order::Middle)
                 .show(ctx, |ui| {
                     inspector_frame.show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        let render_edge_controls = |ui: &mut egui::Ui| {
                             ui.label("Edge:");
                             let mut lbl = edge_clone.label.clone();
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut lbl)
                                     .hint_text("Label...")
-                                    .desired_width(120.0),
+                                    .desired_width(if is_compact { 96.0 } else { 120.0 }),
                             );
                             if resp.changed() {
                                 if let Some(slot) = controller
@@ -1516,7 +1548,18 @@ pub(super) fn render_obsidian_canvas_overlay(
                                 );
                                 controller.selected_canvas_edge = None;
                             }
-                        });
+                        };
+                        if is_compact {
+                            ui.set_max_width(edge_max_w);
+                            egui::ScrollArea::horizontal()
+                                .id_salt(("canvas_edge_insp_scroll", pane_tag))
+                                .scroll_source(egui::scroll_area::ScrollSource::ALL)
+                                .show(ui, |ui| {
+                                    ui.horizontal(render_edge_controls);
+                                });
+                        } else {
+                            ui.horizontal(render_edge_controls);
+                        }
                     });
                 });
         }
@@ -1524,9 +1567,25 @@ pub(super) fn render_obsidian_canvas_overlay(
         if let Some(node_clone) = controller.document.canvas_board.node(sel_node_id).cloned() {
             let tl = world_to_dp(node_clone.rect.min_x, node_clone.rect.min_y);
             let br = world_to_dp(node_clone.rect.max_x, node_clone.rect.max_y);
-            let center_x = ((tl.x + br.x) * 0.5)
-                .clamp(pane_clip_dp.min.x + 140.0, (pane_clip_dp.max.x - 140.0).max(pane_clip_dp.min.x + 140.0));
-            let above_y = (tl.y - 14.0).max(pane_clip_dp.min.y + 128.0);
+            let node_max_w = (pane_clip_dp.width() - 16.0).max(160.0);
+            let center_x = if is_compact {
+                let half_w = (node_max_w * 0.5).min(pane_clip_dp.width() * 0.5);
+                ((tl.x + br.x) * 0.5).clamp(
+                    pane_clip_dp.min.x + half_w,
+                    (pane_clip_dp.max.x - half_w).max(pane_clip_dp.min.x + half_w),
+                )
+            } else {
+                ((tl.x + br.x) * 0.5).clamp(
+                    pane_clip_dp.min.x + 140.0,
+                    (pane_clip_dp.max.x - 140.0).max(pane_clip_dp.min.x + 140.0),
+                )
+            };
+            let above_y = if is_compact {
+                let min_y = pane_clip_dp.min.y.max(compact_top_y);
+                (tl.y - 14.0).clamp(min_y, (pane_clip_dp.max.y - 8.0).max(min_y))
+            } else {
+                (tl.y - 14.0).max(pane_clip_dp.min.y + 128.0)
+            };
             egui::Area::new(egui::Id::unique(("canvas_node_inspector", pane_tag)))
                 .pivot(egui::Align2::CENTER_BOTTOM)
                 .fixed_pos(egui::pos2(center_x, above_y))
@@ -1534,7 +1593,7 @@ pub(super) fn render_obsidian_canvas_overlay(
                 .order(egui::Order::Middle)
                 .show(ctx, |ui| {
                     inspector_frame.show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        let render_node_controls = |ui: &mut egui::Ui| {
                             if let Some(c) = paint_canvas_color_swatches(ui, node_clone.color) {
                                 let before = controller.document.canvas_board.clone();
                                 let mut after = before.clone();
@@ -1586,7 +1645,18 @@ pub(super) fn render_obsidian_canvas_overlay(
                                 );
                                 controller.selected_canvas_node = None;
                             }
-                        });
+                        };
+                        if is_compact {
+                            ui.set_max_width(node_max_w);
+                            egui::ScrollArea::horizontal()
+                                .id_salt(("canvas_node_insp_scroll", pane_tag))
+                                .scroll_source(egui::scroll_area::ScrollSource::ALL)
+                                .show(ui, |ui| {
+                                    ui.horizontal(render_node_controls);
+                                });
+                        } else {
+                            ui.horizontal(render_node_controls);
+                        }
                     });
                 });
         }
@@ -1594,16 +1664,28 @@ pub(super) fn render_obsidian_canvas_overlay(
 
     // Pass E: + Link Note searchable modal picker
     if ui_state.show_link_note_picker {
+        let modal_w = if is_compact {
+            (ctx.content_rect().width() - 24.0).clamp(200.0, 340.0)
+        } else {
+            340.0
+        };
+        let search_w = (modal_w - 16.0).max(120.0);
+        let list_max_h = if is_compact {
+            (ctx.content_rect().max.y - compact_top_y - 120.0).clamp(120.0, 280.0)
+        } else {
+            280.0
+        };
         egui::Area::new(egui::Id::unique(("link_note_picker_modal", pane_tag)))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .constrain(true)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 inspector_frame.show(ui, |ui| {
-                    ui.set_width(340.0);
+                    ui.set_width(modal_w);
                     ui.horizontal(|ui| {
                         ui.strong("Link Note to Canvas");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
+                            if crate::icons::close_icon_btn(ui, dark, "Close").clicked() {
                                 ui_state.show_link_note_picker = false;
                             }
                         });
@@ -1611,7 +1693,7 @@ pub(super) fn render_obsidian_canvas_overlay(
                     ui.add(
                         egui::TextEdit::singleline(&mut ui_state.link_note_search)
                             .hint_text("Search notes...")
-                            .desired_width(324.0),
+                            .desired_width(search_w),
                     );
                     ui.separator();
                     let q = ui_state.link_note_search.trim().to_lowercase();
@@ -1622,7 +1704,7 @@ pub(super) fn render_obsidian_canvas_overlay(
                     egui::ScrollArea::vertical()
                         .id_salt(("link_note_list", pane_tag))
                         .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                        .max_height(280.0)
+                        .max_height(list_max_h)
                         .show(ui, |ui| {
                             let mut any = false;
                             for note in &ui_state.cached_all_notes {

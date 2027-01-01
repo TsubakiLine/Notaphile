@@ -184,7 +184,6 @@ mod tests {
                     ColorRgba::from_rgba8(1, 2, 3, 255),
                     ColorRgba::from_rgba8(4, 5, 6, 255),
                     ColorRgba::from_rgba8(7, 8, 9, 255),
-                    ColorRgba::from_rgba8(10, 11, 12, 255),
                 ],
                 favorite_sizes: vec![1.0, 2.5, 5.0, 10.0],
                 note_brush_smoothing: 78,
@@ -214,8 +213,8 @@ mod tests {
         assert!((loaded.note_brush_width_pt - 4.5).abs() < 1e-4);
         assert_eq!(loaded.recent_colors.len(), 1);
         assert_eq!(loaded.recent_colors[0].to_rgba8(), [11, 22, 33, 255]);
-        assert_eq!(loaded.favorite_colors.len(), 4);
-        assert_eq!(loaded.favorite_colors[3].to_rgba8(), [10, 11, 12, 255]);
+        assert_eq!(loaded.favorite_colors.len(), 3);
+        assert_eq!(loaded.favorite_colors[2].to_rgba8(), [7, 8, 9, 255]);
         assert_eq!(loaded.favorite_sizes, vec![1.0, 2.5, 5.0, 10.0]);
         assert!((loaded.art_brush_widths[2] - 7.5).abs() < 1e-4);
         assert!(loaded.dark_mode);

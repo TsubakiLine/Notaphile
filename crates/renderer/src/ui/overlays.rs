@@ -10,6 +10,11 @@ pub(super) fn render_pane_overlays(
     ui_state: &mut UiState,
 ) {
     let density = controller.viewport.density.max(0.5);
+    let is_compact = ctx.content_rect().width() < 600.0;
+    let compact_top_y = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::unique("top_toolbar_bottom_y")))
+        .unwrap_or(104.0)
+        + 6.0;
     let pane_offset_dp = egui::vec2(pane_rect_px.min_x / density, pane_rect_px.min_y / density);
     let pane_clip_dp = egui::Rect::from_min_size(
         egui::pos2(pane_offset_dp.x, pane_offset_dp.y),
@@ -103,12 +108,26 @@ pub(super) fn render_pane_overlays(
                 };
 
                 // Top-right corner inside the image: Lock aspect + Crop icon + Delete X button
-                egui::Area::new(egui::Id::unique(("img_actions", pane_tag, img.id.0)))
-                    .fixed_pos(egui::pos2(
+                let img_actions_pos = if is_compact {
+                    let x = (img_screen_rect.max.x - 130.0)
+                        .max(img_screen_rect.min.x + 4.0)
+                        .clamp(
+                            pane_clip_dp.min.x + 4.0,
+                            (pane_clip_dp.max.x - 134.0).max(pane_clip_dp.min.x + 4.0),
+                        );
+                    let min_y = pane_clip_dp.min.y.max(compact_top_y);
+                    let y = (img_screen_rect.min.y + 6.0)
+                        .clamp(min_y, (pane_clip_dp.max.y - 36.0).max(min_y));
+                    egui::pos2(x, y)
+                } else {
+                    egui::pos2(
                         (img_screen_rect.max.x - 130.0).max(img_screen_rect.min.x + 4.0),
                         img_screen_rect.min.y + 6.0,
-                    ))
-                    .constrain(false)
+                    )
+                };
+                egui::Area::new(egui::Id::unique(("img_actions", pane_tag, img.id.0)))
+                    .fixed_pos(img_actions_pos)
+                    .constrain(is_compact)
                     .order(egui::Order::Middle)
                     .show(ctx, |ui| {
                         ui.set_clip_rect(pane_clip_dp);
@@ -150,14 +169,14 @@ pub(super) fn render_pane_overlays(
                                     ui_state.crop_mode_image_id = Some(img.id.0);
                                 }
                             }
-                            let del_btn = egui::Button::new(
-                                egui::RichText::new("X")
-                                    .size(11.0)
-                                    .color(egui::Color32::WHITE),
+                            if crate::icons::close_icon_btn_sized(
+                                ui,
+                                egui::vec2(36.0, 36.0),
+                                true,
+                                "Delete image",
                             )
-                            .fill(egui::Color32::from_rgba_unmultiplied(200, 48, 48, 210))
-                            .corner_radius(egui::CornerRadius::same(6));
-                            if ui.add(del_btn).clicked() {
+                            .clicked()
+                            {
                                 pending_delete_image = Some((page_idx, idx));
                                 ui_state.crop_mode_image_id = None;
                             }
@@ -412,7 +431,15 @@ pub(super) fn render_pane_overlays(
                                 .color(egui::Color32::DARK_GRAY),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
+                            let btn_h = top_pad_dp.clamp(18.0, 32.0);
+                            if crate::icons::close_icon_btn_sized(
+                                ui,
+                                egui::vec2(btn_h, btn_h),
+                                false,
+                                "Delete sticky note",
+                            )
+                            .clicked()
+                            {
                                 pending_delete_sticky = Some((page_idx, idx));
                             }
                             if ui.small_button(edited.ruling.label()).clicked() {
@@ -509,7 +536,14 @@ pub(super) fn render_pane_overlays(
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui.small_button("×").clicked() {
+                                            if crate::icons::close_icon_btn_sized(
+                                                ui,
+                                                egui::vec2(22.0, 22.0),
+                                                false,
+                                                "Delete text box",
+                                            )
+                                            .clicked()
+                                            {
                                                 pending_delete_text = Some((page_idx, idx));
                                             }
                                         },

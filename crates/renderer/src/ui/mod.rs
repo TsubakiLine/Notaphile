@@ -42,7 +42,7 @@ pub struct UiState {
     pub eyedropper_active: bool,
     pub eyedropper_pdf_request: Option<(String, usize, f32, f32)>,
     pub eyedropper_pdf_color: Option<ColorRgba>,
-    pub favorite_colors: [ColorRgba; 4],
+    pub favorite_colors: [ColorRgba; 3],
     pub favorite_sizes: [f32; 4],
     pub recent_colors: Vec<ColorRgba>,
     pub fps_ema: f32,
@@ -173,7 +173,6 @@ impl Default for UiState {
                 ColorRgba::BLACK,
                 ColorRgba::WHITE,
                 ColorRgba::from_rgba8(120, 128, 140, 255),
-                ColorRgba::BLUE,
             ],
             favorite_sizes: [1.5, 3.0, 6.0, 12.0],
             recent_colors: vec![
@@ -303,6 +302,47 @@ impl UiState {
         self.recent_colors.insert(0, opaque);
         if self.recent_colors.len() > 8 {
             self.recent_colors.truncate(8);
+        }
+    }
+
+    pub fn compact_panel_flags(&self) -> [bool; 8] {
+        [
+            self.show_paper_menu,
+            self.show_insert_menu,
+            self.show_more_menu,
+            self.show_color_picker,
+            self.show_brush_panel,
+            self.show_page_manager,
+            self.show_audio_bar,
+            self.show_export_dialog,
+        ]
+    }
+
+    pub fn any_floating_panel_open(&self) -> bool {
+        self.compact_panel_flags().iter().any(|&b| b)
+    }
+
+    pub fn enforce_compact_exclusivity(&mut self, prev: [bool; 8]) {
+        let cur = self.compact_panel_flags();
+        if let Some(opened_idx) = (0..8).find(|&i| !prev[i] && cur[i]) {
+            self.show_paper_menu = opened_idx == 0;
+            self.show_insert_menu = opened_idx == 1;
+            self.show_more_menu = opened_idx == 2;
+            self.show_color_picker = opened_idx == 3;
+            self.show_brush_panel = opened_idx == 4;
+            self.show_page_manager = opened_idx == 5;
+            self.show_audio_bar = opened_idx == 6;
+            self.show_export_dialog = opened_idx == 7;
+        } else if cur.iter().filter(|&&b| b).count() > 1 {
+            let keep = cur.iter().position(|&b| b).unwrap_or(0);
+            self.show_paper_menu = keep == 0;
+            self.show_insert_menu = keep == 1;
+            self.show_more_menu = keep == 2;
+            self.show_color_picker = keep == 3;
+            self.show_brush_panel = keep == 4;
+            self.show_page_manager = keep == 5;
+            self.show_audio_bar = keep == 6;
+            self.show_export_dialog = keep == 7;
         }
     }
 
@@ -627,6 +667,7 @@ fn ensure_rich_text_fonts(ctx: &egui::Context) {
 
 fn apply_tablet_theme(ctx: &egui::Context, dark_mode: bool) {
     ensure_rich_text_fonts(ctx);
+    ctx.options_mut(|o| o.input_options.max_click_dist = 10.0);
     let theme = if dark_mode {
         egui::Theme::Dark
     } else {
@@ -726,12 +767,127 @@ fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     (h, s, max)
 }
 
+const COMPACT_BREAKPOINT_DP: f32 = 600.0;
+
+fn is_compact_screen(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < COMPACT_BREAKPOINT_DP
+}
+
+fn top_toolbar_bottom_y(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| {
+        d.get_temp::<f32>(egui::Id::unique("top_toolbar_bottom_y"))
+            .unwrap_or(104.0)
+    })
+}
+
+fn toolbar_hscroll_row(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let offset_id = egui::Id::unique((id_salt, "offset"));
+    let drag_id = egui::Id::unique((id_salt, "drag"));
+    let vel_id = egui::Id::unique((id_salt, "vel"));
+    let slider_flag_id = egui::Id::unique("toolbar_slider_dragged");
+
+    let mut offset: f32 = ctx.data(|d| d.get_temp(offset_id).unwrap_or(0.0));
+    let mut drag_state: Option<(egui::Pos2, bool, f32)> =
+        ctx.data(|d| d.get_temp(drag_id).unwrap_or(None));
+    let mut vel: f32 = ctx.data(|d| d.get_temp(vel_id).unwrap_or(0.0));
+    let slider_active: bool = ctx.data(|d| d.get_temp(slider_flag_id).unwrap_or(false));
+
+    let dt = ctx.input(|i| i.predicted_dt).clamp(0.001, 0.05);
+
+    let scroll_out = egui::ScrollArea::horizontal()
+        .id_salt(id_salt)
+        .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .horizontal_scroll_offset(offset)
+        .show(ui, |ui| {
+            ui.horizontal(add_contents);
+        });
+
+    let max_scroll = (scroll_out.content_size.x - scroll_out.inner_rect.width()).max(0.0);
+    if (scroll_out.state.clamped_offset().x - offset).abs() > 0.5 && drag_state.is_none() {
+        offset = scroll_out.state.clamped_offset().x.clamp(0.0, max_scroll);
+    }
+
+    let (primary_down, primary_pressed, pointer_pos) = ctx.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.primary_pressed(),
+            i.pointer.interact_pos(),
+        )
+    });
+
+    if slider_active {
+        drag_state = None;
+        vel = 0.0;
+    } else if primary_pressed {
+        if let Some(pos) = pointer_pos {
+            if scroll_out.inner_rect.contains(pos) {
+                drag_state = Some((pos, false, pos.x));
+                vel = 0.0;
+            }
+        }
+    } else if primary_down {
+        if let (Some((start_pos, ref mut dragging, ref mut last_x)), Some(pos)) =
+            (drag_state.as_mut(), pointer_pos)
+        {
+            let total_dx = pos.x - start_pos.x;
+            let total_dy = pos.y - start_pos.y;
+            if !*dragging {
+                if total_dx.abs() >= 6.5 && total_dx.abs() > total_dy.abs() {
+                    *dragging = true;
+                    *last_x = pos.x;
+                    vel = 0.0;
+                }
+            } else {
+                let dx = pos.x - *last_x;
+                *last_x = pos.x;
+                offset = (offset - dx).clamp(0.0, max_scroll);
+                let inst_vel = (dx / dt).clamp(-900.0, 900.0);
+                vel = vel * 0.65 + inst_vel * 0.35;
+                ctx.request_repaint();
+            }
+        }
+    } else {
+        if drag_state.is_some() {
+            drag_state = None;
+        }
+        if vel.abs() >= 15.0 {
+            offset = (offset - vel * dt).clamp(0.0, max_scroll);
+            vel *= (-14.0 * dt).exp();
+            if vel.abs() < 15.0 || offset <= 0.0 || offset >= max_scroll {
+                vel = 0.0;
+            } else {
+                ctx.request_repaint();
+            }
+        } else {
+            vel = 0.0;
+        }
+    }
+
+    offset = offset.clamp(0.0, max_scroll);
+    ctx.data_mut(|d| {
+        d.insert_temp(offset_id, offset);
+        d.insert_temp(drag_id, drag_state);
+        d.insert_temp(vel_id, vel);
+    });
+}
+
 fn render_hue_color_dock(
     ctx: &egui::Context,
     controller: &mut CanvasController,
     ui_state: &mut UiState,
     frame: &egui::Frame,
 ) {
+    let is_compact = is_compact_screen(ctx);
+    let slim_dock = ctx.content_rect().width() < 920.0;
+    if is_compact && ui_state.any_floating_panel_open() {
+        return;
+    }
     let cur_style = controller.current_draw_style();
     if !ui_state.hue_dragging {
         let (h, s, v) = rgb_to_hsv(cur_style.color.r, cur_style.color.g, cur_style.color.b);
@@ -744,36 +900,39 @@ fn render_hue_color_dock(
 
     let is_hl = controller.active_tool == ActiveTool::Highlighter;
     let target_alpha = if is_hl { 0.40 } else { 1.0 };
+    let compact_top_y = top_toolbar_bottom_y(ctx) + 6.0;
+    let dock_area = if is_compact {
+        egui::Area::new(egui::Id::unique("hue_color_dock"))
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(6.0, compact_top_y))
+    } else {
+        egui::Area::new(egui::Id::unique("hue_color_dock"))
+            .anchor(egui::Align2::LEFT_CENTER, egui::vec2(12.0, 44.0))
+    };
+    let bar_h = if is_compact {
+        (ctx.content_rect().height() - compact_top_y - 190.0).clamp(100.0, 175.0)
+    } else {
+        210.0
+    };
+    let hue_bar_w = if slim_dock { 16.0 } else { 22.0 };
+    let shade_bar_w = if slim_dock { 13.0 } else { 18.0 };
+    let bar_gap = if slim_dock { 4.0 } else { 6.0 };
+    let dot_sz = if slim_dock { 15.0 } else { 16.0 };
+    let dot_gap = if slim_dock { 3.0 } else { 4.0 };
+    let dock_inner_w = 3.0 * dot_sz + 2.0 * dot_gap;
+    let dock_frame = if slim_dock {
+        frame.clone().inner_margin(egui::Margin::symmetric(5, 6))
+    } else {
+        frame.clone()
+    };
 
-    egui::Area::new(egui::Id::unique("hue_color_dock"))
-        .anchor(egui::Align2::LEFT_CENTER, egui::vec2(12.0, 44.0))
-        .show(ctx, |ui| {
-            frame.show(ui, |ui| {
+    dock_area.show(ctx, |ui| {
+            dock_frame.show(ui, |ui| {
+                ui.set_width(dock_inner_w);
                 ui.vertical_centered(|ui| {
-                    // Eraser mode quick toggle directly above the color picker
-                    if ui
-                        .selectable_label(
-                            controller.eraser_mode == EraserMode::Partial,
-                            egui::RichText::new("Part").size(10.5),
-                        )
-                        .on_hover_text("Partial Eraser")
-                        .clicked()
-                    {
-                        controller.eraser_mode = EraserMode::Partial;
-                    }
-                    if ui
-                        .selectable_label(
-                            controller.eraser_mode == EraserMode::Whole,
-                            egui::RichText::new("Whole").size(10.5),
-                        )
-                        .on_hover_text("Whole Stroke Eraser")
-                        .clicked()
-                    {
-                        controller.eraser_mode = EraserMode::Whole;
-                    }
-                    ui.separator();
+                    let preview_sz = if slim_dock { 28.0 } else { 34.0 };
+                    let preview_r = if slim_dock { 12.0 } else { 14.0 };
                     let (preview_rect, preview_resp) =
-                        ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(preview_sz, preview_sz), egui::Sense::click());
                     let p = ui.painter();
                     let preview_col = to_color32(controller.current_draw_style().color);
                     let border_col = if ui_state.dark_mode {
@@ -781,10 +940,10 @@ fn render_hue_color_dock(
                     } else {
                         egui::Color32::from_gray(90)
                     };
-                    p.circle_filled(preview_rect.center(), 14.0, preview_col);
+                    p.circle_filled(preview_rect.center(), preview_r, preview_col);
                     p.circle_stroke(
                         preview_rect.center(),
-                        14.0,
+                        preview_r,
                         egui::Stroke::new(2.0, border_col),
                     );
                     if preview_resp.clicked() {
@@ -813,11 +972,13 @@ fn render_hue_color_dock(
                     let mut apply_hsv = false;
 
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let sliders_w = hue_bar_w + bar_gap + shade_bar_w;
+                        ui.add_space(((dock_inner_w - sliders_w) * 0.5).max(0.0));
 
                         // Vertical Rainbow Hue Bar
                         let (hue_rect, hue_resp) = ui.allocate_exact_size(
-                            egui::vec2(22.0, 210.0),
+                            egui::vec2(hue_bar_w, bar_h),
                             egui::Sense::click_and_drag(),
                         );
                         let hp = ui.painter();
@@ -873,9 +1034,11 @@ fn render_hue_color_dock(
                             dragging_now |= hue_resp.dragged();
                         }
 
+                        ui.add_space(bar_gap);
+
                         // Vertical Tint / Shade Bar (White -> Pure Hue -> Black)
                         let (shade_rect, shade_resp) = ui.allocate_exact_size(
-                            egui::vec2(18.0, 210.0),
+                            egui::vec2(shade_bar_w, bar_h),
                             egui::Sense::click_and_drag(),
                         );
                         let sp = ui.painter();
@@ -959,78 +1122,87 @@ fn render_hue_color_dock(
 
                     ui.add_space(6.0);
 
-                    // 4 favorite colors (tap to select, long press to save current color)
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let now = ctx.input(|i| i.time);
-                        let cur_color = controller.current_draw_style().color.with_alpha(1.0);
-                        let cur_rgb = cur_color.to_rgba8();
-                        for idx in 0..4 {
-                            let fav = ui_state.favorite_colors[idx];
-                            let (nr, nresp) = ui.allocate_exact_size(
-                                egui::vec2(16.0, 16.0),
-                                egui::Sense::click_and_drag(),
-                            );
-                            let np = ui.painter();
-                            let fav_rgb = fav.to_rgba8();
-                            let is_cur = fav_rgb[0] == cur_rgb[0]
-                                && fav_rgb[1] == cur_rgb[1]
-                                && fav_rgb[2] == cur_rgb[2];
-                            np.circle_filled(nr.center(), 7.0, to_color32(fav));
-                            np.circle_stroke(
-                                nr.center(),
-                                7.0,
-                                egui::Stroke::new(
-                                    if is_cur { 2.0 } else { 1.1 },
-                                    if is_cur {
-                                        egui::Color32::from_rgb(52, 138, 248)
-                                    } else {
-                                        border_col
-                                    },
-                                ),
-                            );
+                    // Favorite colors (3 saved in a single 3-dot row)
+                    let now = ctx.input(|i| i.time);
+                    let cur_color = controller.current_draw_style().color.with_alpha(1.0);
+                    let cur_rgb = cur_color.to_rgba8();
+                    let fav_indices = [0usize, 1, 2];
+                    for chunk in fav_indices.chunks(3) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = dot_gap;
+                            for &idx in chunk {
+                                let fav = ui_state.favorite_colors[idx];
+                                let (nr, nresp) = ui.allocate_exact_size(
+                                    egui::vec2(dot_sz, dot_sz),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                let np = ui.painter();
+                                let fav_rgb = fav.to_rgba8();
+                                let is_cur = fav_rgb[0] == cur_rgb[0]
+                                    && fav_rgb[1] == cur_rgb[1]
+                                    && fav_rgb[2] == cur_rgb[2];
+                                np.circle_filled(nr.center(), 7.0, to_color32(fav));
+                                np.circle_stroke(
+                                    nr.center(),
+                                    7.0,
+                                    egui::Stroke::new(
+                                        if is_cur { 2.0 } else { 1.1 },
+                                        if is_cur {
+                                            egui::Color32::from_rgb(52, 138, 248)
+                                        } else {
+                                            border_col
+                                        },
+                                    ),
+                                );
 
-                            let hold_id = egui::Id::unique(("fav_color_hold", idx));
-                            let mut hold: Option<(f64, bool)> =
-                                ctx.data(|d| d.get_temp(hold_id).unwrap_or(None));
-                            if nresp.is_pointer_button_down_on() {
-                                let (t0, fired) = hold.get_or_insert((now, false));
-                                if !*fired && now - *t0 >= 0.55 {
-                                    ui_state.favorite_colors[idx] = cur_color;
-                                    *fired = true;
-                                } else if !*fired {
-                                    ctx.request_repaint();
-                                }
-                                ctx.data_mut(|d| d.insert_temp(hold_id, hold));
-                            } else {
-                                let was_fired = hold.map(|(_, f)| f).unwrap_or(false);
-                                if hold.is_some() {
-                                    ctx.data_mut(|d| d.insert_temp::<Option<(f64, bool)>>(hold_id, None));
-                                }
-                                if nresp.clicked() && !was_fired {
-                                    let col = fav.with_alpha(target_alpha);
-                                    controller.current_draw_style_mut().color = col;
-                                    ui_state.hex_input = col.to_hex();
-                                    let (h, s, v) = rgb_to_hsv(col.r, col.g, col.b);
-                                    if s > 0.06 {
-                                        ui_state.hue_deg = h;
+                                let hold_id = egui::Id::unique(("fav_color_hold", idx));
+                                let mut hold: Option<(f64, bool)> =
+                                    ctx.data(|d| d.get_temp(hold_id).unwrap_or(None));
+                                if nresp.is_pointer_button_down_on() {
+                                    let (t0, fired) = hold.get_or_insert((now, false));
+                                    if !*fired && now - *t0 >= 0.55 {
+                                        ui_state.favorite_colors[idx] = cur_color;
+                                        *fired = true;
+                                    } else if !*fired {
+                                        ctx.request_repaint();
                                     }
-                                    ui_state.sat = s;
-                                    ui_state.val = v;
-                                    ui_state.push_recent_color(col);
+                                    ctx.data_mut(|d| d.insert_temp(hold_id, hold));
+                                } else {
+                                    let was_fired = hold.map(|(_, f)| f).unwrap_or(false);
+                                    if hold.is_some() {
+                                        ctx.data_mut(|d| {
+                                            d.insert_temp::<Option<(f64, bool)>>(hold_id, None)
+                                        });
+                                    }
+                                    if nresp.clicked() && !was_fired {
+                                        let col = fav.with_alpha(target_alpha);
+                                        controller.current_draw_style_mut().color = col;
+                                        ui_state.hex_input = col.to_hex();
+                                        let (h, s, v) = rgb_to_hsv(col.r, col.g, col.b);
+                                        if s > 0.06 {
+                                            ui_state.hue_deg = h;
+                                        }
+                                        ui_state.sat = s;
+                                        ui_state.val = v;
+                                        ui_state.push_recent_color(col);
+                                    }
                                 }
+                                let _ = nresp.on_hover_text("Tap to use, hold to save current color");
                             }
-                            let _ = nresp.on_hover_text("Tap to use, hold to save current color");
-                        }
-                    });
+                        });
+                    }
 
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new("Recent").size(10.0));
                     let active_rgb = controller.current_draw_style().color.to_rgba8();
-                    let recent = ui_state.recent_colors.clone();
-                    for chunk in recent.chunks(4) {
+                    let recent: Vec<ColorRgba> =
+                        ui_state.recent_colors.iter().copied().take(3).collect();
+                    for chunk in recent.chunks(3) {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().item_spacing.x = dot_gap;
+                            let row_w =
+                                chunk.len() as f32 * dot_sz + chunk.len().saturating_sub(1) as f32 * dot_gap;
+                            ui.add_space(((dock_inner_w - row_w) * 0.5).max(0.0));
                             for &rc in chunk {
                                 let (rr, rresp) = ui.allocate_exact_size(
                                     egui::vec2(15.0, 15.0),
@@ -1241,7 +1413,9 @@ fn render_hue_color_dock(
                         if ui.button("Confirm").clicked() {
                             confirm_eyedropper = true;
                         }
-                        if ui.small_button("×").clicked() {
+                        if crate::icons::close_icon_btn(ui, ui_state.dark_mode, "Close")
+                            .clicked()
+                        {
                             close_eyedropper = true;
                         }
                     });
@@ -1354,16 +1528,37 @@ fn render_csp_brush_panel(
         ActiveTool::Pen | ActiveTool::Pencil
     );
 
-    egui::Area::new(egui::Id::unique("csp_brush_panel"))
-        .fixed_pos(egui::pos2(92.0, 106.0))
+    let is_compact = is_compact_screen(ctx);
+    let screen = ctx.content_rect();
+    let panel_w = if is_compact {
+        (screen.width() - 24.0).clamp(220.0, 320.0)
+    } else {
+        244.0
+    };
+    let tool_prop_max_h = if is_compact {
+        (screen.height() - 340.0).clamp(140.0, 420.0)
+    } else {
+        580.0
+    };
+    let compact_top_y = top_toolbar_bottom_y(ctx) + 6.0;
+    let brush_area = if is_compact {
+        egui::Area::new(egui::Id::unique("csp_brush_panel"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
+            .order(egui::Order::Foreground)
+    } else {
+        egui::Area::new(egui::Id::unique("csp_brush_panel"))
+            .fixed_pos(egui::pos2(92.0, 106.0))
+    };
+
+    brush_area
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.set_width(244.0);
+                ui.set_width(panel_w);
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.horizontal(|ui| {
                     ui.strong("Sub Tool [Brush]");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("X").clicked() {
+                    if crate::icons::close_icon_btn(ui, ui_state.dark_mode, "Close").clicked() {
                         ui_state.show_brush_panel = false;
                     }
                     });
@@ -1489,7 +1684,7 @@ fn render_csp_brush_panel(
                 egui::ScrollArea::vertical()
                     .id_salt("csp_tool_prop_scroll")
                     .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                    .max_height(580.0)
+                    .max_height(tool_prop_max_h)
                     .show(ui, |ui| {
                 {
                     let style = controller.current_draw_style_mut();
@@ -1667,11 +1862,31 @@ fn render_page_manager_drawer(
     frame: &egui::Frame,
     dark: bool,
 ) {
-    egui::Area::new(egui::Id::unique("page_manager_drawer"))
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, 84.0))
+    let is_compact = is_compact_screen(ctx);
+    let screen = ctx.content_rect();
+    let drawer_w = if is_compact {
+        (screen.width() - 24.0).clamp(220.0, 320.0)
+    } else {
+        258.0
+    };
+    let scroll_max_h = if is_compact {
+        (screen.height() - 180.0).clamp(180.0, 460.0)
+    } else {
+        460.0
+    };
+    let compact_top_y = top_toolbar_bottom_y(ctx) + 6.0;
+    let drawer_area = if is_compact {
+        egui::Area::new(egui::Id::unique("page_manager_drawer"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
+            .order(egui::Order::Foreground)
+    } else {
+        egui::Area::new(egui::Id::unique("page_manager_drawer"))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, 84.0))
+    };
+    drawer_area
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.set_width(258.0);
+                ui.set_width(drawer_w);
                 ui.horizontal(|ui| {
                     ui.strong(format!("Pages ({})", controller.document.pages.len()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1696,7 +1911,7 @@ fn render_page_manager_drawer(
                 egui::ScrollArea::vertical()
                     .id_salt("page_manager_scroll")
                     .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                    .max_height(460.0)
+                    .max_height(scroll_max_h)
                     .show(ui, |ui| {
                         for idx in 0..page_count {
                             let page = &controller.document.pages[idx];
@@ -2480,6 +2695,10 @@ pub fn build_phase3_ui(
     }
 
     let total_w_dp = (total_w_px / workspace.primary.viewport.density.max(0.5)).max(320.0);
+    let is_compact = is_compact_screen(ctx);
+    let screen_rect = ctx.content_rect();
+    let compact_top_y = top_toolbar_bottom_y(ctx) + 6.0;
+    let prev_panel_flags = ui_state.compact_panel_flags();
     let top_frame = top_bar_frame(ui_state.dark_mode);
     let popover_frame = frame.clone();
     let dark = ui_state.dark_mode;
@@ -2492,17 +2711,27 @@ pub fn build_phase3_ui(
         let split_enabled = workspace.split_enabled;
         let active_pane = workspace.active_pane;
         let controller = workspace.active_mut();
+        let has_canvas_back = ui_state
+            .return_to_canvas_id
+            .is_some_and(|cid| controller.document.id != cid);
+        let toolbar_min_unscrolled_w = if has_canvas_back { 1000.0 } else { 920.0 };
+        let toolbar_scrollable = screen_rect.width() < toolbar_min_unscrolled_w;
 
         // 2. Sleek Minimalistic Top Toolbar (Primary Bar + Slim Contextual Strip)
-        egui::Area::new(egui::Id::unique("top_toolbar"))
+        let toolbar_resp = egui::Area::new(egui::Id::unique("top_toolbar"))
             .fixed_pos(egui::pos2(0.0, 0.0))
             .show(ctx, |ui| {
                 top_frame.show(ui, |ui| {
-                    ui.set_width((total_w_dp - 28.0).max(300.0));
+                    ui.set_width(if toolbar_scrollable {
+                        (screen_rect.width() - 28.0).max(280.0)
+                    } else {
+                        (total_w_dp - 28.0).max(300.0)
+                    });
                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                     ui.vertical(|ui| {
                         // Row 1: 3-zone Primary Bar (Nav/History | Core Tools Pill | Compact Actions)
-                        let show_labels = total_w_dp >= 980.0;
+                        let show_labels = total_w_dp >= 1180.0;
+                        let mut render_row1 = |ui: &mut egui::Ui| {
                         ui.horizontal(|ui| {
                             // Left zone: Navigation & History
                             if icon_pill_btn(
@@ -2646,10 +2875,133 @@ pub fn build_phase3_ui(
                                 });
 
                             // Right zone: Minimal consolidated action buttons
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
+                            let mut render_row1_right = |ui: &mut egui::Ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if toolbar_scrollable {
+                                    // Natural left-to-right order on compact screens
+                                    if !controller.document.obsidian_canvas
+                                        && icon_only_btn(
+                                            ui,
+                                            Icon::Plus,
+                                            ui_state.show_insert_menu,
+                                            true,
+                                            false,
+                                            dark,
+                                            "Insert",
+                                        )
+                                        .clicked()
+                                    {
+                                        ui_state.show_insert_menu = !ui_state.show_insert_menu;
+                                        if ui_state.show_insert_menu {
+                                            ui_state.show_more_menu = false;
+                                            ui_state.show_paper_menu = false;
+                                        }
+                                    }
+                                    let (rec_lbl, is_danger) = match ui_state.audio_recording_status
+                                    {
+                                        RecordingStatus::Idle => ("Audio", false),
+                                        RecordingStatus::Recording => ("REC", true),
+                                        RecordingStatus::Paused => ("PAUSED", true),
+                                    };
+                                    let audio_active = ui_state.show_audio_bar
+                                        || ui_state.audio_recording_status != RecordingStatus::Idle;
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::Mic,
+                                        Some(rec_lbl),
+                                        false,
+                                        audio_active,
+                                        is_danger,
+                                        dark,
+                                        "Audio & Transcript",
+                                    )
+                                    .clicked()
+                                    {
+                                        ui_state.show_audio_bar = !ui_state.show_audio_bar;
+                                        if ui_state.show_audio_bar {
+                                            ui_state.show_more_menu = false;
+                                            ui_state.show_insert_menu = false;
+                                        }
+                                    }
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::Pages,
+                                        show_labels.then_some("Pages"),
+                                        false,
+                                        ui_state.show_page_manager,
+                                        false,
+                                        dark,
+                                        "Pages",
+                                    )
+                                    .clicked()
+                                    {
+                                        ui_state.show_page_manager = !ui_state.show_page_manager;
+                                        if ui_state.show_page_manager {
+                                            ui_state.show_more_menu = false;
+                                            ui_state.show_insert_menu = false;
+                                        }
+                                    }
+                                    let zoom_pct = (controller.viewport.zoom * 100.0).round() as i32;
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(format!("{zoom_pct}%"))
+                                                    .size(12.0)
+                                                    .strong(),
+                                            )
+                                            .frame(false)
+                                            .min_size(egui::vec2(0.0, 26.0)),
+                                        )
+                                        .on_hover_text("Tap to fit page width")
+                                        .clicked()
+                                        && !controller.zoom_locked
+                                    {
+                                        let w = controller.document.max_page_width_pt();
+                                        controller.viewport.fit_page_width(w, 36.0);
+                                        controller.viewport.clamp_camera_to_document_for_mode(
+                                            &controller.document,
+                                            controller.scroll_mode,
+                                        );
+                                    }
+                                    if icon_only_btn(
+                                        ui,
+                                        if controller.zoom_locked {
+                                            Icon::Lock
+                                        } else {
+                                            Icon::Unlock
+                                        },
+                                        controller.zoom_locked,
+                                        true,
+                                        false,
+                                        dark,
+                                        if controller.zoom_locked {
+                                            "Unlock Zoom"
+                                        } else {
+                                            "Lock Zoom"
+                                        },
+                                    )
+                                    .clicked()
+                                    {
+                                        controller.zoom_locked = !controller.zoom_locked;
+                                    }
+                                    if icon_only_btn(
+                                        ui,
+                                        Icon::More,
+                                        ui_state.show_more_menu,
+                                        true,
+                                        false,
+                                        dark,
+                                        "More options",
+                                    )
+                                    .clicked()
+                                    {
+                                        ui_state.show_more_menu = !ui_state.show_more_menu;
+                                        if ui_state.show_more_menu {
+                                            ui_state.show_insert_menu = false;
+                                            ui_state.show_paper_menu = false;
+                                        }
+                                    }
+                                } else {
                                     if icon_only_btn(
                                         ui,
                                         Icon::More,
@@ -2772,9 +3124,28 @@ pub fn build_phase3_ui(
                                             ui_state.show_paper_menu = false;
                                         }
                                     }
-                                },
-                            );
+                                }
+                            };
+                            if toolbar_scrollable {
+                                ui.separator();
+                                render_row1_right(ui);
+                            } else {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        render_row1_right(ui);
+                                    },
+                                );
+                            }
                         });
+                        };
+                        if toolbar_scrollable {
+                            toolbar_hscroll_row(ctx, ui, "top_toolbar_row1_hscroll", |ui| {
+                                render_row1(ui);
+                            });
+                        } else {
+                            render_row1(ui);
+                        }
 
                         // Subtle hairline divider between primary bar and contextual strip
                         let line_col = if dark {
@@ -2798,7 +3169,7 @@ pub fn build_phase3_ui(
                         let show_text_suite =
                             controller.selected_text_box.is_some() || card_selected;
 
-                        ui.horizontal_wrapped(|ui| {
+                        let mut render_row2_content = |ui: &mut egui::Ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             if show_text_suite {
                                 if let Some((p_idx, tb_id)) = controller.selected_text_box {
@@ -3046,19 +3417,82 @@ pub fn build_phase3_ui(
                                     }
                                 }
                                 ActiveTool::Eraser => {
+                                    let is_whole = controller.eraser_mode == EraserMode::Whole;
+                                    let anim_t = ctx.animate_bool_responsive(
+                                        egui::Id::unique("eraser_mode_toggle_anim"),
+                                        is_whole,
+                                    );
+                                    let text_active = if dark {
+                                        egui::Color32::from_rgb(240, 244, 250)
+                                    } else {
+                                        egui::Color32::from_rgb(20, 26, 36)
+                                    };
+                                    let text_dim = if dark {
+                                        egui::Color32::from_gray(140)
+                                    } else {
+                                        egui::Color32::from_gray(120)
+                                    };
                                     if ui
-                                        .selectable_label(
-                                            controller.eraser_mode == EraserMode::Partial,
-                                            "Partial",
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new("Part")
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(if !is_whole {
+                                                        text_active
+                                                    } else {
+                                                        text_dim
+                                                    }),
+                                            )
+                                            .sense(egui::Sense::click()),
                                         )
                                         .clicked()
                                     {
                                         controller.eraser_mode = EraserMode::Partial;
                                     }
+                                    let (hit_rect, toggle_resp) = ui.allocate_exact_size(
+                                        egui::vec2(52.0, 34.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if toggle_resp.clicked() {
+                                        controller.eraser_mode = if is_whole {
+                                            EraserMode::Partial
+                                        } else {
+                                            EraserMode::Whole
+                                        };
+                                    }
+                                    let track_rect = egui::Rect::from_center_size(
+                                        hit_rect.center(),
+                                        egui::vec2(44.0, 22.0),
+                                    );
+                                    let track_col = if dark {
+                                        egui::Color32::from_rgb(52, 60, 74)
+                                    } else {
+                                        egui::Color32::from_rgb(210, 218, 232)
+                                    };
+                                    ui.painter().rect_filled(track_rect, 11.0, track_col);
+                                    let knob_x = egui::lerp(
+                                        (track_rect.min.x + 11.0)..=(track_rect.max.x - 11.0),
+                                        anim_t,
+                                    );
+                                    ui.painter().circle_filled(
+                                        egui::pos2(knob_x, track_rect.center().y),
+                                        8.5,
+                                        egui::Color32::from_rgb(52, 138, 248),
+                                    );
                                     if ui
-                                        .selectable_label(
-                                            controller.eraser_mode == EraserMode::Whole,
-                                            "Whole",
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new("Whole")
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(if is_whole {
+                                                        text_active
+                                                    } else {
+                                                        text_dim
+                                                    }),
+                                            )
+                                            .sense(egui::Sense::click()),
                                         )
                                         .clicked()
                                     {
@@ -3384,131 +3818,164 @@ pub fn build_phase3_ui(
                             }
 
                             if controller.document.obsidian_canvas {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        let vw = controller.viewport.visible_world_rect();
-                                        let cx = (vw.min_x + vw.max_x) * 0.5;
-                                        let cy = (vw.min_y + vw.max_y) * 0.5;
-                                        if icon_pill_btn(
-                                            ui,
-                                            Icon::FitView,
-                                            Some("Fit"),
-                                            false,
-                                            false,
-                                            false,
-                                            dark,
-                                            "Fit Canvas View",
-                                        )
-                                        .clicked()
-                                        {
-                                            controller.fit_canvas_bounds();
+                                let mut render_canvas_actions = |ui: &mut egui::Ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let vw = controller.viewport.visible_world_rect();
+                                    let cx = (vw.min_x + vw.max_x) * 0.5;
+                                    let cy = (vw.min_y + vw.max_y) * 0.5;
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::FitView,
+                                        Some("Fit"),
+                                        false,
+                                        false,
+                                        false,
+                                        dark,
+                                        "Fit Canvas View",
+                                    )
+                                    .clicked()
+                                    {
+                                        controller.fit_canvas_bounds();
+                                    }
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::Image,
+                                        Some("Image"),
+                                        false,
+                                        false,
+                                        false,
+                                        dark,
+                                        "Insert Image",
+                                    )
+                                    .clicked()
+                                    {
+                                        trigger_insert_image(controller, ui_state);
+                                    }
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::Group,
+                                        Some("Group"),
+                                        false,
+                                        false,
+                                        false,
+                                        dark,
+                                        "Add Group",
+                                    )
+                                    .clicked()
+                                    {
+                                        let before = controller.document.canvas_board.clone();
+                                        let mut after = before.clone();
+                                        let nid = controller.id_gen.next_canvas_node_id();
+                                        after.nodes.push(CanvasNode::new_group(
+                                            nid,
+                                            cx - 210.0,
+                                            cy - 150.0,
+                                            "Group",
+                                        ));
+                                        controller.undo_stack.execute(
+                                            EditCommand::UpdateCanvas { before, after },
+                                            &mut controller.document,
+                                        );
+                                        controller.selected_canvas_node = Some(nid);
+                                        controller.selected_canvas_edge = None;
+                                    }
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::Link,
+                                        Some("Link Note"),
+                                        false,
+                                        ui_state.show_link_note_picker,
+                                        false,
+                                        dark,
+                                        "Link Existing Note",
+                                    )
+                                    .clicked()
+                                    {
+                                        ui_state.show_link_note_picker =
+                                            !ui_state.show_link_note_picker;
+                                        if ui_state.show_link_note_picker {
+                                            ui_state.library_needs_refresh = true;
                                         }
-                                        if icon_pill_btn(
-                                            ui,
-                                            Icon::Image,
-                                            Some("Image"),
-                                            false,
-                                            false,
-                                            false,
-                                            dark,
-                                            "Insert Image",
-                                        )
-                                        .clicked()
-                                        {
-                                            trigger_insert_image(controller, ui_state);
-                                        }
-                                        if icon_pill_btn(
-                                            ui,
-                                            Icon::Group,
-                                            Some("Group"),
-                                            false,
-                                            false,
-                                            false,
-                                            dark,
-                                            "Add Group",
-                                        )
-                                        .clicked()
-                                        {
-                                            let before = controller.document.canvas_board.clone();
-                                            let mut after = before.clone();
-                                            let nid = controller.id_gen.next_canvas_node_id();
-                                            after.nodes.push(CanvasNode::new_group(
-                                                nid,
-                                                cx - 210.0,
-                                                cy - 150.0,
-                                                "Group",
-                                            ));
-                                            controller.undo_stack.execute(
-                                                EditCommand::UpdateCanvas { before, after },
-                                                &mut controller.document,
-                                            );
-                                            controller.selected_canvas_node = Some(nid);
-                                            controller.selected_canvas_edge = None;
-                                        }
-                                        if icon_pill_btn(
-                                            ui,
-                                            Icon::Link,
-                                            Some("Link Note"),
-                                            false,
-                                            ui_state.show_link_note_picker,
-                                            false,
-                                            dark,
-                                            "Link Existing Note",
-                                        )
-                                        .clicked()
-                                        {
-                                            ui_state.show_link_note_picker =
-                                                !ui_state.show_link_note_picker;
-                                            if ui_state.show_link_note_picker {
-                                                ui_state.library_needs_refresh = true;
-                                            }
-                                        }
-                                        if icon_pill_btn(
-                                            ui,
-                                            Icon::Card,
-                                            Some("Card"),
-                                            false,
-                                            false,
-                                            false,
-                                            dark,
-                                            "Add Card",
-                                        )
-                                        .clicked()
-                                        {
-                                            let before = controller.document.canvas_board.clone();
-                                            let mut after = before.clone();
-                                            let nid = controller.id_gen.next_canvas_node_id();
-                                            after.nodes.push(CanvasNode::new_card(
-                                                nid,
-                                                cx - 120.0,
-                                                cy - 75.0,
-                                                "New Card",
-                                            ));
-                                            controller.undo_stack.execute(
-                                                EditCommand::UpdateCanvas { before, after },
-                                                &mut controller.document,
-                                            );
-                                            controller.selected_canvas_node = Some(nid);
-                                            controller.selected_canvas_edge = None;
-                                        }
-                                    },
-                                );
+                                    }
+                                    if icon_pill_btn(
+                                        ui,
+                                        Icon::Card,
+                                        Some("Card"),
+                                        false,
+                                        false,
+                                        false,
+                                        dark,
+                                        "Add Card",
+                                    )
+                                    .clicked()
+                                    {
+                                        let before = controller.document.canvas_board.clone();
+                                        let mut after = before.clone();
+                                        let nid = controller.id_gen.next_canvas_node_id();
+                                        after.nodes.push(CanvasNode::new_card(
+                                            nid,
+                                            cx - 120.0,
+                                            cy - 75.0,
+                                            "New Card",
+                                        ));
+                                        controller.undo_stack.execute(
+                                            EditCommand::UpdateCanvas { before, after },
+                                            &mut controller.document,
+                                        );
+                                        controller.selected_canvas_node = Some(nid);
+                                        controller.selected_canvas_edge = None;
+                                    }
+                                };
+                                if toolbar_scrollable {
+                                    ui.separator();
+                                    render_canvas_actions(ui);
+                                } else {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            render_canvas_actions(ui);
+                                        },
+                                    );
+                                }
                             }
-                        });
+                        };
+                        if toolbar_scrollable {
+                            toolbar_hscroll_row(ctx, ui, "top_toolbar_row2_hscroll", |ui| {
+                                render_row2_content(ui);
+                            });
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                render_row2_content(ui);
+                            });
+                        }
                     });
                 });
             });
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("top_toolbar_bottom_y"),
+                toolbar_resp.response.rect.max.y,
+            );
+        });
 
         // Consolidated '+' Insert Popover (notes only; canvas uses Row 2 directly)
         if ui_state.show_insert_menu && !controller.document.obsidian_canvas {
-            egui::Area::new(egui::Id::unique("insert_popover"))
-                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-110.0, 84.0))
+            let insert_area = if is_compact {
+                egui::Area::new(egui::Id::unique("insert_popover"))
+                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
+            } else {
+                egui::Area::new(egui::Id::unique("insert_popover"))
+                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-110.0, 84.0))
+            };
+            insert_area
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     popover_frame.show(ui, |ui| {
-                        ui.set_min_width(172.0);
+                        ui.set_min_width(if is_compact {
+                            (screen_rect.width() - 32.0).clamp(172.0, 260.0)
+                        } else {
+                            172.0
+                        });
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             if icon_menu_row(ui, Icon::Image, "Insert Image", false, dark).clicked()
@@ -3534,12 +4001,22 @@ pub fn build_phase3_ui(
 
         // Consolidated '...' More / Options Popover
         if ui_state.show_more_menu {
-            egui::Area::new(egui::Id::unique("more_popover"))
-                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 84.0))
+            let more_area = if is_compact {
+                egui::Area::new(egui::Id::unique("more_popover"))
+                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
+            } else {
+                egui::Area::new(egui::Id::unique("more_popover"))
+                    .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 84.0))
+            };
+            more_area
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     popover_frame.show(ui, |ui| {
-                        ui.set_min_width(232.0);
+                        ui.set_min_width(if is_compact {
+                            (screen_rect.width() - 28.0).clamp(220.0, 320.0)
+                        } else {
+                            232.0
+                        });
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             // Status & Save
@@ -3706,15 +4183,25 @@ pub fn build_phase3_ui(
                             {
                                 *stylus_only = !*stylus_only;
                             }
-                            if icon_menu_row(
-                                ui,
-                                Icon::Moon,
-                                "Dark Mode",
-                                ui_state.dark_mode,
-                                dark,
-                            )
-                            .clicked()
-                            {
+                            let dark_row_resp = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(
+                                        ui.available_width(),
+                                        if is_compact { 38.0 } else { 0.0 },
+                                    ),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        icon_menu_row(
+                                            ui,
+                                            Icon::Moon,
+                                            "Dark Mode",
+                                            ui_state.dark_mode,
+                                            dark,
+                                        )
+                                    },
+                                )
+                                .inner;
+                            if dark_row_resp.clicked() {
                                 ui_state.dark_mode = !ui_state.dark_mode;
                             }
                             if icon_menu_row(
@@ -3753,13 +4240,26 @@ pub fn build_phase3_ui(
     }
 
     let controller = workspace.active_mut();
+    if is_compact {
+        ui_state.enforce_compact_exclusivity(prev_panel_flags);
+    }
 
     // Paper & Color Popovers
     if ui_state.show_paper_menu {
-        egui::Area::new(egui::Id::unique("paper_popover"))
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 84.0))
+        let paper_area = if is_compact {
+            egui::Area::new(egui::Id::unique("paper_popover"))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
+                .order(egui::Order::Foreground)
+        } else {
+            egui::Area::new(egui::Id::unique("paper_popover"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 84.0))
+        };
+        paper_area
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
+                    if is_compact {
+                        ui.set_max_width((screen_rect.width() - 28.0).max(220.0));
+                    }
                     ui.strong("Paper Template");
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -3935,11 +4435,28 @@ pub fn build_phase3_ui(
     }
 
     if ui_state.show_color_picker && controller.active_tool != ActiveTool::Eraser {
-        egui::Area::new(egui::Id::unique("color_picker_popover"))
-            .anchor(egui::Align2::LEFT_CENTER, egui::vec2(96.0, 44.0))
+        let color_area = if is_compact {
+            egui::Area::new(egui::Id::unique("color_picker_popover"))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
+                .order(egui::Order::Foreground)
+        } else {
+            egui::Area::new(egui::Id::unique("color_picker_popover"))
+                .anchor(egui::Align2::LEFT_CENTER, egui::vec2(96.0, 44.0))
+        };
+        color_area
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
-                    ui.strong("Custom Ink Color");
+                    if is_compact {
+                        ui.set_max_width((screen_rect.width() - 28.0).max(220.0));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.strong("Custom Ink Color");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::icons::close_icon_btn(ui, dark, "Close").clicked() {
+                                ui_state.show_color_picker = false;
+                            }
+                        });
+                    });
                     let style = controller.current_draw_style_mut();
                     let [r, g, b, _] = style.color.to_rgba8();
                     let mut rgb = [r, g, b];
@@ -3983,9 +4500,15 @@ pub fn build_phase3_ui(
         let page_dim = controller.document.pages[p_idx].size.dimensions();
 
         egui::Area::new(egui::Id::unique("zoom_loupe_bar"))
-            .fixed_pos(egui::pos2(16.0, (loupe_top_dp - 36.0).max(130.0)))
+            .fixed_pos(egui::pos2(
+                if is_compact { 8.0 } else { 16.0 },
+                (loupe_top_dp - 36.0).max(if is_compact { compact_top_y } else { 130.0 }),
+            ))
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
+                    if is_compact {
+                        ui.set_max_width((screen_rect.width() - 24.0).max(200.0));
+                    }
                     ui.horizontal(|ui| {
                         ui.strong(format!("Zoom Window (P{})", p_idx + 1));
                         if ui.small_button("<").clicked() {
@@ -4029,14 +4552,25 @@ pub fn build_phase3_ui(
             format!("{:02}:{:02}", total_s / 60, total_s % 60)
         };
         let screen_h_dp = ctx.content_rect().height();
-        let top_offset = 84.0_f32;
-        let panel_w = 320.0_f32;
+        let top_offset = if is_compact { compact_top_y } else { 84.0_f32 };
+        let panel_w = if is_compact {
+            (screen_rect.width() - 24.0).clamp(240.0, 340.0)
+        } else {
+            320.0_f32
+        };
         let panel_h = (screen_h_dp - top_offset - 12.0).max(260.0);
         let rec_list_h = ((panel_h - 210.0) * 0.38).clamp(90.0, 260.0);
         let transcript_h = (panel_h - 210.0 - rec_list_h).max(100.0);
 
-        egui::Area::new(egui::Id::unique("audio_replay_bar"))
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, top_offset))
+        let audio_area = if is_compact {
+            egui::Area::new(egui::Id::unique("audio_replay_bar"))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top_offset))
+                .order(egui::Order::Foreground)
+        } else {
+            egui::Area::new(egui::Id::unique("audio_replay_bar"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-8.0, top_offset))
+        };
+        audio_area
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
                     ui.set_width(panel_w);
@@ -4046,7 +4580,7 @@ pub fn build_phase3_ui(
                         ui.horizontal(|ui| {
                             ui.strong("Audio & Transcript");
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
+                                if crate::icons::close_icon_btn(ui, dark, "Close").clicked() {
                                     ui_state.show_audio_bar = false;
                                 }
                             });
@@ -4445,15 +4979,26 @@ pub fn build_phase3_ui(
 
     // 6.5 PDF Import / Export & Share Modal
     if ui_state.show_export_dialog {
-        egui::Area::new(egui::Id::unique("pdf_export_dialog"))
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 108.0))
+        let export_area = if is_compact {
+            egui::Area::new(egui::Id::unique("pdf_export_dialog"))
+                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, compact_top_y))
+                .order(egui::Order::Foreground)
+        } else {
+            egui::Area::new(egui::Id::unique("pdf_export_dialog"))
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 108.0))
+        };
+        export_area
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
-                    ui.set_width(300.0);
+                    ui.set_width(if is_compact {
+                        (screen_rect.width() - 28.0).clamp(240.0, 320.0)
+                    } else {
+                        300.0
+                    });
                     ui.horizontal(|ui| {
                         ui.strong("PDF Import & Vector Export");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
+                            if crate::icons::close_icon_btn(ui, dark, "Close").clicked() {
                                 ui_state.show_export_dialog = false;
                             }
                         });
@@ -4497,7 +5042,7 @@ pub fn build_phase3_ui(
                                     "All (1-{}) or e.g. 1-2",
                                     controller.document.pages.len().max(1)
                                 ))
-                                .desired_width(170.0),
+                                .desired_width(if is_compact { 120.0 } else { 170.0 }),
                         );
                     });
 
@@ -4531,7 +5076,7 @@ pub fn build_phase3_ui(
                 frame.show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.small(msg);
-                        if ui.small_button("×").clicked() {
+                        if crate::icons::close_icon_btn(ui, dark, "Close").clicked() {
                             ui_state.pdf_status_toast = None;
                         }
                     });
@@ -4540,12 +5085,23 @@ pub fn build_phase3_ui(
     }
 
     // 7. Telemetry HUD
-    if ui_state.show_hud {
+    if ui_state.show_hud && !(is_compact && ui_state.any_floating_panel_open()) {
         egui::Area::new(egui::Id::unique("spen_hud"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -64.0))
+            .anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                if is_compact {
+                    egui::vec2(-8.0, -16.0)
+                } else {
+                    egui::vec2(-16.0, -64.0)
+                },
+            )
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
-                    ui.set_min_width(250.0);
+                    ui.set_min_width(if is_compact {
+                        (screen_rect.width() - 24.0).clamp(200.0, 260.0)
+                    } else {
+                        250.0
+                    });
                     ui.strong("Device Telemetry");
                     ui.separator();
                     let t = &controller.telemetry;
@@ -4583,6 +5139,10 @@ pub fn build_phase3_ui(
                     ));
                 });
             });
+    }
+
+    if is_compact {
+        ui_state.enforce_compact_exclusivity(prev_panel_flags);
     }
 }
 

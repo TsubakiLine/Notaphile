@@ -53,10 +53,11 @@ pub enum Icon {
     Unlock,
     ChevronRight,
     ChevronDown,
+    Close,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 42] = [
+    pub const ALL: [Icon; 43] = [
         Icon::ChevronLeft,
         Icon::Undo,
         Icon::Redo,
@@ -99,6 +100,7 @@ impl Icon {
         Icon::Unlock,
         Icon::ChevronRight,
         Icon::ChevronDown,
+        Icon::Close,
     ];
 }
 
@@ -539,6 +541,10 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::ChevronDown => {
             poly(painter, origin, s, &[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)], st);
         }
+        Icon::Close => {
+            line(painter, origin, s, 6.0, 6.0, 18.0, 18.0, st);
+            line(painter, origin, s, 18.0, 6.0, 6.0, 18.0, st);
+        }
     }
 }
 
@@ -612,6 +618,32 @@ pub fn icon_only_btn(
     }
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
     paint_icon(ui.painter(), icon_rect, icon, fg);
+    resp.on_hover_text(tooltip)
+}
+
+/// Finger-friendly 36x36 rounded close icon button with centered 16dp `Icon::Close`.
+pub fn close_icon_btn(ui: &mut Ui, dark: bool, tooltip: &str) -> Response {
+    close_icon_btn_sized(ui, Vec2::new(36.0, 36.0), dark, tooltip)
+}
+
+/// Scaled close icon button with centered proportional `Icon::Close`.
+pub fn close_icon_btn_sized(ui: &mut Ui, size: Vec2, dark: bool, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (bg, fg) = button_colors(
+        false,
+        false,
+        false,
+        resp.hovered() || resp.is_pointer_button_down_on(),
+        true,
+        dark,
+    );
+    if bg != Color32::TRANSPARENT {
+        let cr = (size.x.min(size.y) * 0.25).clamp(4.0, 10.0) as u8;
+        ui.painter().rect_filled(rect, CornerRadius::same(cr), bg);
+    }
+    let icon_sz = (size.x.min(size.y) * 0.45).clamp(10.0, 20.0);
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_sz));
+    paint_icon(ui.painter(), icon_rect, Icon::Close, fg);
     resp.on_hover_text(tooltip)
 }
 

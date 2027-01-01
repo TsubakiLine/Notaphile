@@ -289,514 +289,561 @@ fn render_subject_row(
     });
 }
 
+fn render_library_sidebar_contents(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    ui_state: &mut UiState,
+    is_compact: bool,
+    drawer_open_id: egui::Id,
+) {
+    let prev_filter = ui_state.library_filter;
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.heading("Notaphile Library");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if is_compact
+                && crate::icons::close_icon_btn(ui, ui_state.dark_mode, "Close sidebar").clicked()
+            {
+                ctx.data_mut(|d| d.insert_temp(drawer_open_id, false));
+            }
+            let desired = egui::vec2(68.0, 44.0);
+            let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+            if resp.clicked() {
+                ui_state.dark_mode = !ui_state.dark_mode;
+            }
+            if ui.is_rect_visible(rect) {
+                let anim = ui.ctx().animate_bool_responsive(resp.id, ui_state.dark_mode);
+                let track_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(58.0, 30.0));
+                let radius = track_rect.height() * 0.5;
+                let track_color = if ui_state.dark_mode {
+                    egui::Color32::from_rgb(59, 130, 246)
+                } else {
+                    egui::Color32::from_rgb(203, 213, 225)
+                };
+                ui.painter().rect_filled(track_rect, radius, track_color);
+                let sun_center = egui::pos2(track_rect.left() + radius, track_rect.center().y);
+                let moon_center = egui::pos2(track_rect.right() - radius, track_rect.center().y);
+                let icon_size = 15.0;
+                let sun_col = if ui_state.dark_mode {
+                    egui::Color32::from_white_alpha(150)
+                } else {
+                    egui::Color32::from_rgb(217, 119, 6)
+                };
+                let moon_col = if ui_state.dark_mode {
+                    egui::Color32::from_rgb(30, 58, 138)
+                } else {
+                    egui::Color32::from_rgb(100, 116, 139)
+                };
+                let knob_r = radius - 3.0;
+                let knob_x = egui::lerp(
+                    (track_rect.left() + radius)..=(track_rect.right() - radius),
+                    anim,
+                );
+                let knob_center = egui::pos2(knob_x, track_rect.center().y);
+                ui.painter().circle_filled(
+                    knob_center,
+                    knob_r,
+                    egui::Color32::WHITE,
+                );
+                crate::icons::paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(sun_center, egui::vec2(icon_size, icon_size)),
+                    Icon::Sun,
+                    sun_col,
+                );
+                crate::icons::paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(moon_center, egui::vec2(icon_size, icon_size)),
+                    Icon::Moon,
+                    moon_col,
+                );
+            }
+            resp.on_hover_text(if ui_state.dark_mode {
+                "Switch to Light Mode"
+            } else {
+                "Switch to Dark Mode"
+            });
+        });
+    });
+    ui.separator();
+
+    let mut pick_filter = |ui: &mut egui::Ui, label: &str, f: LibraryFilter| {
+        if ui.selectable_label(ui_state.library_filter == f, label).clicked() {
+            ui_state.library_filter = f;
+            ui_state.library_needs_refresh = true;
+        }
+    };
+    pick_filter(ui, "All Notes", LibraryFilter::AllNotes);
+    pick_filter(ui, "Recent", LibraryFilter::Recent);
+    pick_filter(ui, "Favorites", LibraryFilter::Favorites);
+    pick_filter(ui, "Trash (30d)", LibraryFilter::Trash);
+
+    ui.separator();
+    let show_add_id = egui::Id::unique("lib_show_add_menu");
+    let mut show_add_menu: bool = ctx.data(|d| d.get_temp(show_add_id).unwrap_or(false));
+    ui.horizontal(|ui| {
+        ui.strong("Subjects");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if icon_only_btn(
+                ui,
+                Icon::Plus,
+                show_add_menu,
+                true,
+                false,
+                ui_state.dark_mode,
+                "Add Subject or Divider",
+            )
+            .clicked()
+            {
+                show_add_menu = !show_add_menu;
+                ctx.data_mut(|d| d.insert_temp(show_add_id, show_add_menu));
+            }
+            if icon_only_btn(
+                ui,
+                Icon::Card,
+                ui_state.library_select_mode,
+                true,
+                false,
+                ui_state.dark_mode,
+                "Select Subjects / Dividers",
+            )
+            .clicked()
+            {
+                ui_state.library_select_mode = !ui_state.library_select_mode;
+                if !ui_state.library_select_mode {
+                    ui_state.library_selected_subjects.clear();
+                    ui_state.library_selected_dividers.clear();
+                }
+            }
+            let has_checked = !ui_state.library_selected_subjects.is_empty()
+                || !ui_state.library_selected_dividers.is_empty();
+            if ui_state.library_select_mode && has_checked {
+                if icon_only_btn(
+                    ui,
+                    Icon::Trash,
+                    false,
+                    true,
+                    true,
+                    ui_state.dark_mode,
+                    "Delete Selected",
+                )
+                .clicked()
+                {
+                    ui_state.pending_delete_subjects =
+                        std::mem::take(&mut ui_state.library_selected_subjects);
+                    ui_state.pending_delete_dividers =
+                        std::mem::take(&mut ui_state.library_selected_dividers);
+                    ui_state.library_select_mode = false;
+                }
+            }
+        });
+    });
+    if show_add_menu {
+        egui::Frame::NONE
+            .fill(if ui_state.dark_mode {
+                egui::Color32::from_rgb(36, 40, 50)
+            } else {
+                egui::Color32::from_rgb(238, 242, 248)
+            })
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ui_state.new_divider_name)
+                            .hint_text("Divider...")
+                            .desired_width(120.0),
+                    );
+                    if ui.button("Add").clicked()
+                        && !ui_state.new_divider_name.trim().is_empty()
+                    {
+                        ui_state.pending_create_divider =
+                            Some(ui_state.new_divider_name.trim().to_string());
+                        ui_state.new_divider_name.clear();
+                        ctx.data_mut(|d| d.insert_temp(show_add_id, false));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ui_state.new_subject_name)
+                            .hint_text("Subject...")
+                            .desired_width(120.0),
+                    );
+                    if ui.button("Add").clicked()
+                        && !ui_state.new_subject_name.trim().is_empty()
+                    {
+                        let first_div = ui_state.cached_dividers.first().map(|d| d.id);
+                        ui_state.pending_create_subject = Some((
+                            first_div,
+                            ui_state.new_subject_name.trim().to_string(),
+                        ));
+                        ui_state.new_subject_name.clear();
+                        ctx.data_mut(|d| d.insert_temp(show_add_id, false));
+                    }
+                });
+            });
+    }
+
+    let mut dividers = ui_state.cached_dividers.clone();
+    let mut subjects = ui_state.cached_subjects.clone();
+    egui::ScrollArea::vertical()
+        .id_salt("library_subjects_scroll")
+        .scroll_source(egui::scroll_area::ScrollSource::ALL)
+        .max_height(ui.available_height().max(120.0))
+        .show(ui, |ui| {
+        let row_step_dp = 28.0_f32;
+        let dragged_div_id = ui_state.library_drag_divider.map(|(id, _)| id);
+        let dragged_subj_id = ui_state.library_drag_subject.map(|(id, _, _)| id);
+        let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+        let mut div_rects: Vec<(i64, egui::Rect)> = Vec::with_capacity(dividers.len());
+        let mut drop_target_div: Option<i64> = None;
+        let prev_drop_div: Option<i64> = ctx.data(|d| {
+            d.get_temp(egui::Id::unique("lib_drop_target_div"))
+                .unwrap_or(None)
+        });
+        let mut deferred_div_swap: Option<(usize, usize)> = None;
+        for d_idx in 0..dividers.len() {
+            let div = dividers[d_idx].clone();
+            let is_picked = dragged_div_id == Some(div.id);
+            let is_drop_target =
+                dragged_subj_id.is_some() && prev_drop_div == Some(div.id);
+            let lift = ctx.animate_bool_with_time(
+                egui::Id::unique(("div_lift", div.id)),
+                is_picked,
+                0.16,
+            );
+            let y_shift = if let Some((did, acc)) = ui_state.library_drag_divider {
+                if did == div.id { acc } else { 0.0 }
+            } else {
+                0.0
+            };
+            ui.push_id(("div_row", div.id), |ui| {
+                let base_bg = ui.visuals().widgets.inactive.bg_fill;
+                let card_fill = if lift > 0.01 {
+                    base_bg.lerp_to_gamma(
+                        egui::Color32::from_rgba_unmultiplied(44, 128, 246, 220),
+                        lift * 0.25,
+                    )
+                } else if is_drop_target {
+                    egui::Color32::from_rgba_unmultiplied(44, 128, 246, 55)
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                let frame_stroke = if lift > 0.01 {
+                    egui::Stroke::new(
+                        1.2 * lift,
+                        egui::Color32::from_rgba_unmultiplied(
+                            52,
+                            138,
+                            248,
+                            (210.0 * lift) as u8,
+                        ),
+                    )
+                } else if is_drop_target {
+                    egui::Stroke::new(1.5, egui::Color32::from_rgb(52, 138, 248))
+                } else {
+                    egui::Stroke::NONE
+                };
+                let shadow = if lift > 0.01 {
+                    egui::epaint::Shadow {
+                        offset: [0, (4.0 * lift) as i8],
+                        blur: (10.0 * lift) as u8,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha((90.0 * lift) as u8),
+                    }
+                } else {
+                    egui::epaint::Shadow::NONE
+                };
+                let row_frame = egui::Frame::NONE
+                    .fill(card_fill)
+                    .stroke(frame_stroke)
+                    .shadow(shadow)
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(4, 2));
+                ui.add_space((y_shift * 0.35).clamp(-10.0, 10.0));
+                let frame_resp = row_frame.show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui_state.library_select_mode {
+                            let mut checked =
+                                ui_state.library_selected_dividers.contains(&div.id);
+                            if ui.checkbox(&mut checked, "").changed() {
+                                if checked {
+                                    if !ui_state
+                                        .library_selected_dividers
+                                        .contains(&div.id)
+                                    {
+                                        ui_state.library_selected_dividers.push(div.id);
+                                    }
+                                } else {
+                                    ui_state
+                                        .library_selected_dividers
+                                        .retain(|&x| x != div.id);
+                                }
+                            }
+                        }
+                        let drag_lbl = ui.add_sized(
+                            [if ui_state.library_select_mode { 0.0 } else { 36.0 }, 30.0],
+                            egui::Label::new(
+                                egui::RichText::new(if ui_state.library_select_mode {
+                                    ""
+                                } else {
+                                    "::"
+                                })
+                                    .monospace()
+                                    .color(if lift > 0.01 {
+                                        egui::Color32::from_rgb(80, 160, 255)
+                                    } else {
+                                        ui.visuals().weak_text_color()
+                                    }),
+                            )
+                            .sense(egui::Sense::drag()),
+                        );
+                        let d_hold_id = egui::Id::unique(("lib_div_hold", div.id));
+                        let now_d = ctx.input(|i| i.time);
+                        if drag_lbl.is_pointer_button_down_on() {
+                            let t0: f64 = ctx
+                                .data(|d| {
+                                    d.get_temp::<Option<f64>>(d_hold_id).unwrap_or(None)
+                                })
+                                .unwrap_or(now_d);
+                            ctx.data_mut(|d| {
+                                d.insert_temp::<Option<f64>>(d_hold_id, Some(t0))
+                            });
+                            if ui_state.library_drag_divider.is_none() {
+                                if now_d - t0 >= 0.25 {
+                                    ui_state.library_drag_divider = Some((div.id, 0.0));
+                                } else {
+                                    ctx.request_repaint();
+                                }
+                            }
+                        } else if ui_state.library_drag_divider.is_none() {
+                            ctx.data_mut(|d| {
+                                d.insert_temp::<Option<f64>>(d_hold_id, None)
+                            });
+                        }
+                        if drag_lbl.dragged() {
+                            let dy = drag_lbl.drag_delta().y;
+                            if let Some((did, ref mut acc)) =
+                                ui_state.library_drag_divider
+                            {
+                                if did == div.id {
+                                    *acc += dy;
+                                    if *acc >= row_step_dp && d_idx + 1 < dividers.len()
+                                    {
+                                        deferred_div_swap = Some((d_idx, d_idx + 1));
+                                        *acc -= row_step_dp;
+                                    } else if *acc <= -row_step_dp && d_idx > 0 {
+                                        deferred_div_swap = Some((d_idx, d_idx - 1));
+                                        *acc += row_step_dp;
+                                    }
+                                }
+                            }
+                            ctx.request_repaint();
+                        }
+                        if drag_lbl.drag_stopped() {
+                            ui_state.library_drag_divider = None;
+                        }
+                        if icon_only_btn(
+                            ui,
+                            if div.collapsed {
+                                Icon::ChevronRight
+                            } else {
+                                Icon::ChevronDown
+                            },
+                            false,
+                            true,
+                            false,
+                            ui_state.dark_mode,
+                            if div.collapsed { "Expand" } else { "Collapse" },
+                        )
+                        .clicked()
+                        {
+                            ui_state.pending_toggle_divider = Some(div.id);
+                        }
+                        let ren_div_id = egui::Id::unique("lib_rename_div");
+                        let mut ren_div: Option<(i64, String)> =
+                            ctx.data(|d| d.get_temp(ren_div_id).unwrap_or(None));
+                        if matches!(&ren_div, Some((id, _)) if *id == div.id) {
+                            let mut buf = ren_div.as_ref().unwrap().1.clone();
+                            let ed = ui.add(
+                                egui::TextEdit::singleline(&mut buf)
+                                    .desired_width(120.0),
+                            );
+                            if !ed.has_focus() && !ed.lost_focus() {
+                                ed.request_focus();
+                            }
+                            if ed.lost_focus()
+                                || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                let trimmed = buf.trim();
+                                if !trimmed.is_empty() {
+                                    ui_state.pending_rename_divider =
+                                        Some((div.id, trimmed.to_string()));
+                                    if let Some(m) = ui_state
+                                        .cached_dividers
+                                        .iter_mut()
+                                        .find(|x| x.id == div.id)
+                                    {
+                                        m.name = trimmed.to_string();
+                                    }
+                                }
+                                ren_div = None;
+                            } else {
+                                ren_div = Some((div.id, buf));
+                            }
+                            ctx.data_mut(|d| d.insert_temp(ren_div_id, ren_div));
+                        } else {
+                            let d_resp = ui.selectable_label(false, &div.name);
+                            if d_resp.double_clicked() {
+                                ctx.data_mut(|d| {
+                                    d.insert_temp(
+                                        ren_div_id,
+                                        Some((div.id, div.name.clone())),
+                                    )
+                                });
+                            } else if d_resp.clicked() {
+                                ui_state.pending_toggle_divider = Some(div.id);
+                            }
+                        }
+                    });
+                });
+                div_rects.push((div.id, frame_resp.response.rect));
+                if lift > 0.01 && lift < 0.99 {
+                    ctx.request_repaint();
+                }
+            });
+            if !div.collapsed {
+                let group_ids: Vec<i64> = subjects
+                    .iter()
+                    .filter(|s| s.divider_id == Some(div.id))
+                    .map(|s| s.id)
+                    .collect();
+                for (s_pos, sid) in group_ids.iter().enumerate() {
+                    let Some(subj) = subjects.iter().find(|s| s.id == *sid).cloned()
+                    else {
+                        continue;
+                    };
+                    render_subject_row(
+                        ui,
+                        ctx,
+                        ui_state,
+                        &subj,
+                        Some(div.id),
+                        12.0,
+                        &group_ids,
+                        s_pos,
+                        row_step_dp,
+                        dragged_subj_id,
+                        prev_drop_div,
+                        &dividers,
+                        &mut subjects,
+                    );
+                }
+            }
+        }
+        if let Some((a, b)) = deferred_div_swap {
+            if a < dividers.len() && b < dividers.len() {
+                dividers.swap(a, b);
+                ui_state.cached_dividers = dividers.clone();
+                ui_state.pending_reorder_dividers =
+                    Some(dividers.iter().map(|d| d.id).collect());
+            }
+        }
+        let ungrouped_ids: Vec<i64> = subjects
+            .iter()
+            .filter(|s| s.divider_id.is_none())
+            .map(|s| s.id)
+            .collect();
+        for (s_pos, sid) in ungrouped_ids.iter().enumerate() {
+            let Some(subj) = subjects.iter().find(|s| s.id == *sid).cloned() else {
+                continue;
+            };
+            render_subject_row(
+                ui,
+                ctx,
+                ui_state,
+                &subj,
+                None,
+                0.0,
+                &ungrouped_ids,
+                s_pos,
+                row_step_dp,
+                dragged_subj_id,
+                prev_drop_div,
+                &dividers,
+                &mut subjects,
+            );
+        }
+        if let (Some(_), Some(pos)) = (ui_state.library_drag_subject, pointer_pos) {
+            for (did, rect) in &div_rects {
+                if pos.y >= rect.min.y - 4.0 && pos.y <= rect.max.y + 4.0 {
+                    drop_target_div = Some(*did);
+                    break;
+                }
+            }
+        }
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("lib_drop_target_div"),
+                drop_target_div,
+            );
+        });
+    });
+
+    if is_compact && ui_state.library_filter != prev_filter {
+        ctx.data_mut(|d| d.insert_temp(drawer_open_id, false));
+    }
+}
+
 pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState) {
+    let screen_rect = ctx.content_rect();
+    let is_compact = screen_rect.width() < 600.0;
+    let drawer_open_id = egui::Id::unique("lib_compact_drawer_open");
+    let mut drawer_open: bool = if is_compact {
+        ctx.data(|d| d.get_temp(drawer_open_id).unwrap_or(false))
+    } else {
+        false
+    };
+    let mut drawer_opened_this_frame = false;
     ctx.data_mut(|d| {
         d.insert_temp::<Vec<(i64, egui::Rect)>>(egui::Id::unique("lib_subj_rects"), Vec::new());
     });
     ctx.root_ui(|ui| {
-        egui::Panel::left("library_sidebar")
-            .resizable(false)
-            .default_size(240.0)
-            .show(ui, |ui| {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.heading("Notaphile Library");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let desired = egui::vec2(50.0, 24.0);
-                        let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-                        if resp.clicked() {
-                            ui_state.dark_mode = !ui_state.dark_mode;
-                        }
-                        if ui.is_rect_visible(rect) {
-                            let anim = ui.ctx().animate_bool_responsive(resp.id, ui_state.dark_mode);
-                            let radius = rect.height() * 0.5;
-                            let track_color = if ui_state.dark_mode {
-                                egui::Color32::from_rgb(59, 130, 246)
-                            } else {
-                                egui::Color32::from_rgb(203, 213, 225)
-                            };
-                            ui.painter().rect_filled(rect, radius, track_color);
-                            let sun_center = egui::pos2(rect.left() + radius, rect.center().y);
-                            let moon_center = egui::pos2(rect.right() - radius, rect.center().y);
-                            let icon_size = 13.0;
-                            let sun_col = if ui_state.dark_mode {
-                                egui::Color32::from_white_alpha(150)
-                            } else {
-                                egui::Color32::from_rgb(217, 119, 6)
-                            };
-                            let moon_col = if ui_state.dark_mode {
-                                egui::Color32::from_rgb(30, 58, 138)
-                            } else {
-                                egui::Color32::from_rgb(100, 116, 139)
-                            };
-                            let knob_r = radius - 2.5;
-                            let knob_x = egui::lerp(
-                                (rect.left() + radius)..=(rect.right() - radius),
-                                anim,
-                            );
-                            let knob_center = egui::pos2(knob_x, rect.center().y);
-                            ui.painter().circle_filled(
-                                knob_center,
-                                knob_r,
-                                egui::Color32::WHITE,
-                            );
-                            crate::icons::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_center_size(sun_center, egui::vec2(icon_size, icon_size)),
-                                Icon::Sun,
-                                sun_col,
-                            );
-                            crate::icons::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_center_size(moon_center, egui::vec2(icon_size, icon_size)),
-                                Icon::Moon,
-                                moon_col,
-                            );
-                        }
-                        resp.on_hover_text(if ui_state.dark_mode {
-                            "Switch to Light Mode"
-                        } else {
-                            "Switch to Dark Mode"
-                        });
-                    });
+        if !is_compact {
+            egui::Panel::left("library_sidebar")
+                .resizable(false)
+                .default_size(240.0)
+                .show(ui, |ui| {
+                    render_library_sidebar_contents(ui, ctx, ui_state, false, drawer_open_id);
                 });
-                ui.separator();
-
-                let mut pick_filter = |ui: &mut egui::Ui, label: &str, f: LibraryFilter| {
-                    if ui.selectable_label(ui_state.library_filter == f, label).clicked() {
-                        ui_state.library_filter = f;
-                        ui_state.library_needs_refresh = true;
-                    }
-                };
-                pick_filter(ui, "All Notes", LibraryFilter::AllNotes);
-                pick_filter(ui, "Recent", LibraryFilter::Recent);
-                pick_filter(ui, "Favorites", LibraryFilter::Favorites);
-                pick_filter(ui, "Trash (30d)", LibraryFilter::Trash);
-
-                ui.separator();
-                let show_add_id = egui::Id::unique("lib_show_add_menu");
-                let mut show_add_menu: bool = ctx.data(|d| d.get_temp(show_add_id).unwrap_or(false));
-                ui.horizontal(|ui| {
-                    ui.strong("Subjects");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_only_btn(
-                            ui,
-                            Icon::Plus,
-                            show_add_menu,
-                            true,
-                            false,
-                            ui_state.dark_mode,
-                            "Add Subject or Divider",
-                        )
-                        .clicked()
-                        {
-                            show_add_menu = !show_add_menu;
-                            ctx.data_mut(|d| d.insert_temp(show_add_id, show_add_menu));
-                        }
-                        if icon_only_btn(
-                            ui,
-                            Icon::Card,
-                            ui_state.library_select_mode,
-                            true,
-                            false,
-                            ui_state.dark_mode,
-                            "Select Subjects / Dividers",
-                        )
-                        .clicked()
-                        {
-                            ui_state.library_select_mode = !ui_state.library_select_mode;
-                            if !ui_state.library_select_mode {
-                                ui_state.library_selected_subjects.clear();
-                                ui_state.library_selected_dividers.clear();
-                            }
-                        }
-                        let has_checked = !ui_state.library_selected_subjects.is_empty()
-                            || !ui_state.library_selected_dividers.is_empty();
-                        if ui_state.library_select_mode && has_checked {
-                            if icon_only_btn(
-                                ui,
-                                Icon::Trash,
-                                false,
-                                true,
-                                true,
-                                ui_state.dark_mode,
-                                "Delete Selected",
-                            )
-                            .clicked()
-                            {
-                                ui_state.pending_delete_subjects =
-                                    std::mem::take(&mut ui_state.library_selected_subjects);
-                                ui_state.pending_delete_dividers =
-                                    std::mem::take(&mut ui_state.library_selected_dividers);
-                                ui_state.library_select_mode = false;
-                            }
-                        }
-                    });
-                });
-                if show_add_menu {
-                    egui::Frame::NONE
-                        .fill(if ui_state.dark_mode {
-                            egui::Color32::from_rgb(36, 40, 50)
-                        } else {
-                            egui::Color32::from_rgb(238, 242, 248)
-                        })
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(6))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut ui_state.new_divider_name)
-                                        .hint_text("Divider...")
-                                        .desired_width(120.0),
-                                );
-                                if ui.button("Add").clicked()
-                                    && !ui_state.new_divider_name.trim().is_empty()
-                                {
-                                    ui_state.pending_create_divider =
-                                        Some(ui_state.new_divider_name.trim().to_string());
-                                    ui_state.new_divider_name.clear();
-                                    ctx.data_mut(|d| d.insert_temp(show_add_id, false));
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut ui_state.new_subject_name)
-                                        .hint_text("Subject...")
-                                        .desired_width(120.0),
-                                );
-                                if ui.button("Add").clicked()
-                                    && !ui_state.new_subject_name.trim().is_empty()
-                                {
-                                    let first_div = ui_state.cached_dividers.first().map(|d| d.id);
-                                    ui_state.pending_create_subject = Some((
-                                        first_div,
-                                        ui_state.new_subject_name.trim().to_string(),
-                                    ));
-                                    ui_state.new_subject_name.clear();
-                                    ctx.data_mut(|d| d.insert_temp(show_add_id, false));
-                                }
-                            });
-                        });
-                }
-
-                let mut dividers = ui_state.cached_dividers.clone();
-                let mut subjects = ui_state.cached_subjects.clone();
-                egui::ScrollArea::vertical()
-                    .id_salt("library_subjects_scroll")
-                    .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                    .max_height(ui.available_height().max(120.0))
-                    .show(ui, |ui| {
-                    let row_step_dp = 28.0_f32;
-                    let dragged_div_id = ui_state.library_drag_divider.map(|(id, _)| id);
-                    let dragged_subj_id = ui_state.library_drag_subject.map(|(id, _, _)| id);
-                    let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
-                    let mut div_rects: Vec<(i64, egui::Rect)> = Vec::with_capacity(dividers.len());
-                    let mut drop_target_div: Option<i64> = None;
-                    let prev_drop_div: Option<i64> = ctx.data(|d| {
-                        d.get_temp(egui::Id::unique("lib_drop_target_div"))
-                            .unwrap_or(None)
-                    });
-                    let mut deferred_div_swap: Option<(usize, usize)> = None;
-                    for d_idx in 0..dividers.len() {
-                        let div = dividers[d_idx].clone();
-                        let is_picked = dragged_div_id == Some(div.id);
-                        let is_drop_target =
-                            dragged_subj_id.is_some() && prev_drop_div == Some(div.id);
-                        let lift = ctx.animate_bool_with_time(
-                            egui::Id::unique(("div_lift", div.id)),
-                            is_picked,
-                            0.16,
-                        );
-                        let y_shift = if let Some((did, acc)) = ui_state.library_drag_divider {
-                            if did == div.id { acc } else { 0.0 }
-                        } else {
-                            0.0
-                        };
-                        ui.push_id(("div_row", div.id), |ui| {
-                            let base_bg = ui.visuals().widgets.inactive.bg_fill;
-                            let card_fill = if lift > 0.01 {
-                                base_bg.lerp_to_gamma(
-                                    egui::Color32::from_rgba_unmultiplied(44, 128, 246, 220),
-                                    lift * 0.25,
-                                )
-                            } else if is_drop_target {
-                                egui::Color32::from_rgba_unmultiplied(44, 128, 246, 55)
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            };
-                            let frame_stroke = if lift > 0.01 {
-                                egui::Stroke::new(
-                                    1.2 * lift,
-                                    egui::Color32::from_rgba_unmultiplied(
-                                        52,
-                                        138,
-                                        248,
-                                        (210.0 * lift) as u8,
-                                    ),
-                                )
-                            } else if is_drop_target {
-                                egui::Stroke::new(1.5, egui::Color32::from_rgb(52, 138, 248))
-                            } else {
-                                egui::Stroke::NONE
-                            };
-                            let shadow = if lift > 0.01 {
-                                egui::epaint::Shadow {
-                                    offset: [0, (4.0 * lift) as i8],
-                                    blur: (10.0 * lift) as u8,
-                                    spread: 0,
-                                    color: egui::Color32::from_black_alpha((90.0 * lift) as u8),
-                                }
-                            } else {
-                                egui::epaint::Shadow::NONE
-                            };
-                            let row_frame = egui::Frame::NONE
-                                .fill(card_fill)
-                                .stroke(frame_stroke)
-                                .shadow(shadow)
-                                .corner_radius(egui::CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(4, 2));
-                            ui.add_space((y_shift * 0.35).clamp(-10.0, 10.0));
-                            let frame_resp = row_frame.show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui_state.library_select_mode {
-                                        let mut checked =
-                                            ui_state.library_selected_dividers.contains(&div.id);
-                                        if ui.checkbox(&mut checked, "").changed() {
-                                            if checked {
-                                                if !ui_state
-                                                    .library_selected_dividers
-                                                    .contains(&div.id)
-                                                {
-                                                    ui_state.library_selected_dividers.push(div.id);
-                                                }
-                                            } else {
-                                                ui_state
-                                                    .library_selected_dividers
-                                                    .retain(|&x| x != div.id);
-                                            }
-                                        }
-                                    }
-                                    let drag_lbl = ui.add_sized(
-                                        [if ui_state.library_select_mode { 0.0 } else { 36.0 }, 30.0],
-                                        egui::Label::new(
-                                            egui::RichText::new(if ui_state.library_select_mode {
-                                                ""
-                                            } else {
-                                                "::"
-                                            })
-                                                .monospace()
-                                                .color(if lift > 0.01 {
-                                                    egui::Color32::from_rgb(80, 160, 255)
-                                                } else {
-                                                    ui.visuals().weak_text_color()
-                                                }),
-                                        )
-                                        .sense(egui::Sense::drag()),
-                                    );
-                                    let d_hold_id = egui::Id::unique(("lib_div_hold", div.id));
-                                    let now_d = ctx.input(|i| i.time);
-                                    if drag_lbl.is_pointer_button_down_on() {
-                                        let t0: f64 = ctx
-                                            .data(|d| {
-                                                d.get_temp::<Option<f64>>(d_hold_id).unwrap_or(None)
-                                            })
-                                            .unwrap_or(now_d);
-                                        ctx.data_mut(|d| {
-                                            d.insert_temp::<Option<f64>>(d_hold_id, Some(t0))
-                                        });
-                                        if ui_state.library_drag_divider.is_none() {
-                                            if now_d - t0 >= 0.25 {
-                                                ui_state.library_drag_divider = Some((div.id, 0.0));
-                                            } else {
-                                                ctx.request_repaint();
-                                            }
-                                        }
-                                    } else if ui_state.library_drag_divider.is_none() {
-                                        ctx.data_mut(|d| {
-                                            d.insert_temp::<Option<f64>>(d_hold_id, None)
-                                        });
-                                    }
-                                    if drag_lbl.dragged() {
-                                        let dy = drag_lbl.drag_delta().y;
-                                        if let Some((did, ref mut acc)) =
-                                            ui_state.library_drag_divider
-                                        {
-                                            if did == div.id {
-                                                *acc += dy;
-                                                if *acc >= row_step_dp && d_idx + 1 < dividers.len()
-                                                {
-                                                    deferred_div_swap = Some((d_idx, d_idx + 1));
-                                                    *acc -= row_step_dp;
-                                                } else if *acc <= -row_step_dp && d_idx > 0 {
-                                                    deferred_div_swap = Some((d_idx, d_idx - 1));
-                                                    *acc += row_step_dp;
-                                                }
-                                            }
-                                        }
-                                        ctx.request_repaint();
-                                    }
-                                    if drag_lbl.drag_stopped() {
-                                        ui_state.library_drag_divider = None;
-                                    }
-                                    if icon_only_btn(
-                                        ui,
-                                        if div.collapsed {
-                                            Icon::ChevronRight
-                                        } else {
-                                            Icon::ChevronDown
-                                        },
-                                        false,
-                                        true,
-                                        false,
-                                        ui_state.dark_mode,
-                                        if div.collapsed { "Expand" } else { "Collapse" },
-                                    )
-                                    .clicked()
-                                    {
-                                        ui_state.pending_toggle_divider = Some(div.id);
-                                    }
-                                    let ren_div_id = egui::Id::unique("lib_rename_div");
-                                    let mut ren_div: Option<(i64, String)> =
-                                        ctx.data(|d| d.get_temp(ren_div_id).unwrap_or(None));
-                                    if matches!(&ren_div, Some((id, _)) if *id == div.id) {
-                                        let mut buf = ren_div.as_ref().unwrap().1.clone();
-                                        let ed = ui.add(
-                                            egui::TextEdit::singleline(&mut buf)
-                                                .desired_width(120.0),
-                                        );
-                                        if !ed.has_focus() && !ed.lost_focus() {
-                                            ed.request_focus();
-                                        }
-                                        if ed.lost_focus()
-                                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                        {
-                                            let trimmed = buf.trim();
-                                            if !trimmed.is_empty() {
-                                                ui_state.pending_rename_divider =
-                                                    Some((div.id, trimmed.to_string()));
-                                                if let Some(m) = ui_state
-                                                    .cached_dividers
-                                                    .iter_mut()
-                                                    .find(|x| x.id == div.id)
-                                                {
-                                                    m.name = trimmed.to_string();
-                                                }
-                                            }
-                                            ren_div = None;
-                                        } else {
-                                            ren_div = Some((div.id, buf));
-                                        }
-                                        ctx.data_mut(|d| d.insert_temp(ren_div_id, ren_div));
-                                    } else {
-                                        let d_resp = ui.selectable_label(false, &div.name);
-                                        if d_resp.double_clicked() {
-                                            ctx.data_mut(|d| {
-                                                d.insert_temp(
-                                                    ren_div_id,
-                                                    Some((div.id, div.name.clone())),
-                                                )
-                                            });
-                                        } else if d_resp.clicked() {
-                                            ui_state.pending_toggle_divider = Some(div.id);
-                                        }
-                                    }
-                                });
-                            });
-                            div_rects.push((div.id, frame_resp.response.rect));
-                            if lift > 0.01 && lift < 0.99 {
-                                ctx.request_repaint();
-                            }
-                        });
-                        if !div.collapsed {
-                            let group_ids: Vec<i64> = subjects
-                                .iter()
-                                .filter(|s| s.divider_id == Some(div.id))
-                                .map(|s| s.id)
-                                .collect();
-                            for (s_pos, sid) in group_ids.iter().enumerate() {
-                                let Some(subj) = subjects.iter().find(|s| s.id == *sid).cloned()
-                                else {
-                                    continue;
-                                };
-                                render_subject_row(
-                                    ui,
-                                    ctx,
-                                    ui_state,
-                                    &subj,
-                                    Some(div.id),
-                                    12.0,
-                                    &group_ids,
-                                    s_pos,
-                                    row_step_dp,
-                                    dragged_subj_id,
-                                    prev_drop_div,
-                                    &dividers,
-                                    &mut subjects,
-                                );
-                            }
-                        }
-                    }
-                    if let Some((a, b)) = deferred_div_swap {
-                        if a < dividers.len() && b < dividers.len() {
-                            dividers.swap(a, b);
-                            ui_state.cached_dividers = dividers.clone();
-                            ui_state.pending_reorder_dividers =
-                                Some(dividers.iter().map(|d| d.id).collect());
-                        }
-                    }
-                    let ungrouped_ids: Vec<i64> = subjects
-                        .iter()
-                        .filter(|s| s.divider_id.is_none())
-                        .map(|s| s.id)
-                        .collect();
-                    for (s_pos, sid) in ungrouped_ids.iter().enumerate() {
-                        let Some(subj) = subjects.iter().find(|s| s.id == *sid).cloned() else {
-                            continue;
-                        };
-                        render_subject_row(
-                            ui,
-                            ctx,
-                            ui_state,
-                            &subj,
-                            None,
-                            0.0,
-                            &ungrouped_ids,
-                            s_pos,
-                            row_step_dp,
-                            dragged_subj_id,
-                            prev_drop_div,
-                            &dividers,
-                            &mut subjects,
-                        );
-                    }
-                    if let (Some(_), Some(pos)) = (ui_state.library_drag_subject, pointer_pos) {
-                        for (did, rect) in &div_rects {
-                            if pos.y >= rect.min.y - 4.0 && pos.y <= rect.max.y + 4.0 {
-                                drop_target_div = Some(*did);
-                                break;
-                            }
-                        }
-                    }
-                    ctx.data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::unique("lib_drop_target_div"),
-                            drop_target_div,
-                        );
-                    });
-                });
-            });
+        }
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("< Back to Note").clicked() {
+                if is_compact && ui.selectable_label(drawer_open, "≡ Menu").clicked() {
+                    drawer_open = !drawer_open;
+                    drawer_opened_this_frame = drawer_open;
+                    ctx.data_mut(|d| d.insert_temp(drawer_open_id, drawer_open));
+                }
+                if ui
+                    .button(if is_compact { "< Back" } else { "< Back to Note" })
+                    .clicked()
+                {
                     ui_state.screen = AppScreen::Editor;
                 }
-                ui.separator();
+                if !is_compact {
+                    ui.separator();
+                }
+                let search_w = if is_compact {
+                    (ui.available_width() - 8.0).clamp(120.0, 260.0)
+                } else {
+                    260.0
+                };
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut ui_state.search_query)
                         .hint_text("Search titles, subjects, text, bookmarks...")
-                        .desired_width(260.0),
+                        .desired_width(search_w),
                 );
                 if search_resp.changed() {
                     ui_state.library_needs_refresh = true;
@@ -892,100 +939,136 @@ pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState)
 
             if ui_state.show_new_canvas_dialog {
                 ui.group(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Canvas Title:");
-                        ui.text_edit_singleline(&mut ui_state.new_canvas_title);
-                        for bg in PaperBackground::ALL {
-                            if ui
-                                .selectable_label(ui_state.new_note_background == bg, bg.label())
-                                .clicked()
-                            {
-                                ui_state.new_note_background = bg;
-                            }
-                        }
-                        if ui.button("Create Canvas").clicked() {
-                            let subj_id = match ui_state.library_filter {
-                                LibraryFilter::Subject(sid) => Some(sid),
-                                _ => ui_state.cached_subjects.first().map(|s| s.id),
-                            };
-                            let title = if ui_state.new_canvas_title.trim().is_empty() {
-                                "Untitled Canvas".to_string()
+                    let mut render_canvas_form = |ui: &mut egui::Ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Canvas Title:");
+                            let title_w = if is_compact {
+                                (ui.available_width() - 12.0).clamp(120.0, 220.0)
                             } else {
-                                ui_state.new_canvas_title.trim().to_string()
+                                200.0
                             };
-                            ui_state.pending_create_canvas =
-                                Some((title, subj_id, ui_state.new_note_background));
-                            ui_state.show_new_canvas_dialog = false;
-                        }
-                    });
+                            ui.add(
+                                egui::TextEdit::singleline(&mut ui_state.new_canvas_title)
+                                    .desired_width(title_w),
+                            );
+                            for bg in PaperBackground::ALL {
+                                if ui
+                                    .selectable_label(ui_state.new_note_background == bg, bg.label())
+                                    .clicked()
+                                {
+                                    ui_state.new_note_background = bg;
+                                }
+                            }
+                            if ui.button("Create Canvas").clicked() {
+                                let subj_id = match ui_state.library_filter {
+                                    LibraryFilter::Subject(sid) => Some(sid),
+                                    _ => ui_state.cached_subjects.first().map(|s| s.id),
+                                };
+                                let title = if ui_state.new_canvas_title.trim().is_empty() {
+                                    "Untitled Canvas".to_string()
+                                } else {
+                                    ui_state.new_canvas_title.trim().to_string()
+                                };
+                                ui_state.pending_create_canvas =
+                                    Some((title, subj_id, ui_state.new_note_background));
+                                ui_state.show_new_canvas_dialog = false;
+                            }
+                        });
+                    };
+                    if is_compact {
+                        egui::ScrollArea::vertical()
+                            .id_salt("lib_new_canvas_scroll")
+                            .max_height((screen_rect.height() * 0.45).max(140.0))
+                            .show(ui, render_canvas_form);
+                    } else {
+                        render_canvas_form(ui);
+                    }
                 });
             }
 
             if ui_state.show_new_note_dialog {
                 ui.group(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Title:");
-                        ui.text_edit_singleline(&mut ui_state.new_note_title);
-                        for (lbl, tpl) in [
-                            ("Blank", PaperTemplate::Blank),
-                            ("Lined", PaperTemplate::Lined { spacing: LineSpacing::Medium }),
-                            ("Grid", PaperTemplate::Grid { spacing: GridSpacing::Medium }),
-                            ("Dotted", PaperTemplate::Dotted { spacing: GridSpacing::Medium }),
-                            ("Cornell", PaperTemplate::Cornell { spacing: LineSpacing::Medium }),
-                        ] {
-                            if ui
-                                .selectable_label(
-                                    ui_state.new_note_template.shader_kind() == tpl.shader_kind(),
-                                    lbl,
-                                )
-                                .clicked()
-                            {
-                                ui_state.new_note_template = tpl;
-                            }
-                        }
-                        for bg in PaperBackground::ALL {
-                            if ui
-                                .selectable_label(ui_state.new_note_background == bg, bg.label())
-                                .clicked()
-                            {
-                                ui_state.new_note_background = bg;
-                            }
-                        }
-                        if ui.button("Create").clicked() {
-                            let subj_id = match ui_state.library_filter {
-                                LibraryFilter::Subject(sid) => Some(sid),
-                                _ => ui_state.cached_subjects.first().map(|s| s.id),
-                            };
-                            let title = if ui_state.new_note_title.trim().is_empty() {
-                                "Untitled Note".to_string()
+                    let mut render_note_form = |ui: &mut egui::Ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Title:");
+                            let title_w = if is_compact {
+                                (ui.available_width() - 12.0).clamp(120.0, 220.0)
                             } else {
-                                ui_state.new_note_title.trim().to_string()
+                                200.0
                             };
-                            ui_state.pending_create_note = Some((
-                                title,
-                                subj_id,
-                                ui_state.new_note_template,
-                                ui_state.new_note_background,
-                                ui_state.new_note_infinite,
-                            ));
-                            ui_state.show_new_note_dialog = false;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Canvas:");
-                        if ui
-                            .selectable_label(!ui_state.new_note_infinite, "Paged (A4)")
-                            .clicked()
-                        {
-                            ui_state.new_note_infinite = false;
-                        }
-                        if ui
-                            .selectable_label(ui_state.new_note_infinite, "Infinite Canvas")
-                            .clicked()
-                        {
-                            ui_state.new_note_infinite = true;
-                        }
-                    });
+                            ui.add(
+                                egui::TextEdit::singleline(&mut ui_state.new_note_title)
+                                    .desired_width(title_w),
+                            );
+                            for (lbl, tpl) in [
+                                ("Blank", PaperTemplate::Blank),
+                                ("Lined", PaperTemplate::Lined { spacing: LineSpacing::Medium }),
+                                ("Grid", PaperTemplate::Grid { spacing: GridSpacing::Medium }),
+                                ("Dotted", PaperTemplate::Dotted { spacing: GridSpacing::Medium }),
+                                ("Cornell", PaperTemplate::Cornell { spacing: LineSpacing::Medium }),
+                            ] {
+                                if ui
+                                    .selectable_label(
+                                        ui_state.new_note_template.shader_kind() == tpl.shader_kind(),
+                                        lbl,
+                                    )
+                                    .clicked()
+                                {
+                                    ui_state.new_note_template = tpl;
+                                }
+                            }
+                            for bg in PaperBackground::ALL {
+                                if ui
+                                    .selectable_label(ui_state.new_note_background == bg, bg.label())
+                                    .clicked()
+                                {
+                                    ui_state.new_note_background = bg;
+                                }
+                            }
+                            if ui.button("Create").clicked() {
+                                let subj_id = match ui_state.library_filter {
+                                    LibraryFilter::Subject(sid) => Some(sid),
+                                    _ => ui_state.cached_subjects.first().map(|s| s.id),
+                                };
+                                let title = if ui_state.new_note_title.trim().is_empty() {
+                                    "Untitled Note".to_string()
+                                } else {
+                                    ui_state.new_note_title.trim().to_string()
+                                };
+                                ui_state.pending_create_note = Some((
+                                    title,
+                                    subj_id,
+                                    ui_state.new_note_template,
+                                    ui_state.new_note_background,
+                                    ui_state.new_note_infinite,
+                                ));
+                                ui_state.show_new_note_dialog = false;
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Canvas:");
+                            if ui
+                                .selectable_label(!ui_state.new_note_infinite, "Paged (A4)")
+                                .clicked()
+                            {
+                                ui_state.new_note_infinite = false;
+                            }
+                            if ui
+                                .selectable_label(ui_state.new_note_infinite, "Infinite Canvas")
+                                .clicked()
+                            {
+                                ui_state.new_note_infinite = true;
+                            }
+                        });
+                    };
+                    if is_compact {
+                        egui::ScrollArea::vertical()
+                            .id_salt("lib_new_note_scroll")
+                            .max_height((screen_rect.height() * 0.5).max(160.0))
+                            .show(ui, render_note_form);
+                    } else {
+                        render_note_form(ui);
+                    }
                 });
             }
 
@@ -1014,11 +1097,26 @@ pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState)
                 }
                 match ui_state.library_view {
                     LibraryViewMode::Grid => {
-                        let gap = 14.0_f32;
-                        let card_w = 192.0_f32;
-                        let card_h = 328.0_f32;
+                        let gap = if is_compact { 10.0_f32 } else { 14.0_f32 };
                         let avail_w = ui.available_width();
-                        let cols = ((avail_w + gap) / (card_w + gap)).floor().max(1.0) as usize;
+                        let cols = if is_compact {
+                            if avail_w < 320.0 { 1 } else { 2 }
+                        } else {
+                            ((avail_w + gap) / (192.0 + gap)).floor().max(1.0) as usize
+                        };
+                        let card_w = if is_compact {
+                            ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(130.0)
+                        } else {
+                            192.0_f32
+                        };
+                        let thumb_w = if is_compact {
+                            (card_w - 24.0).max(100.0)
+                        } else {
+                            168.0_f32
+                        };
+                        let thumb_h = if is_compact { thumb_w * 1.25 } else { 210.0_f32 };
+                        let card_h = if is_compact { thumb_h + 118.0 } else { 328.0_f32 };
+                        let text_w = if is_compact { (thumb_w - 4.0).max(96.0) } else { 164.0 };
                         ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                         for row in notes.chunks(cols) {
                             ui.horizontal_top(|ui| {
@@ -1030,7 +1128,7 @@ pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState)
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
                                     let (thumb_rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(168.0, 210.0),
+                                        egui::vec2(thumb_w, thumb_h),
                                         egui::Sense::click(),
                                     );
                                     let note_drag_id = egui::Id::unique("lib_note_drag");
@@ -1097,9 +1195,9 @@ pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState)
                                             ctx.data(|d| d.get_temp(ren_id).unwrap_or(None));
                                         if let Some(ref mut buf) = editing {
                                             let te = ui.add_sized(
-                                                egui::vec2(164.0, 22.0),
+                                                egui::vec2(text_w, 22.0),
                                                 egui::TextEdit::singleline(buf)
-                                                    .desired_width(164.0)
+                                                    .desired_width(text_w)
                                                     .font(egui::FontId::proportional(13.0)),
                                             );
                                             if te.has_focus()
@@ -1135,9 +1233,9 @@ pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState)
                                             }
                                         } else {
                                             let label_w = if note.template_label == "Canvas" {
-                                                116.0
+                                                (text_w - 48.0).max(52.0)
                                             } else {
-                                                164.0
+                                                text_w
                                             };
                                             let text_col = ui.visuals().strong_text_color();
                                             let galley = ui.painter().layout(
@@ -1292,7 +1390,7 @@ pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState)
                     LibraryViewMode::List => {
                         for note in &notes {
                             ui.group(|ui| {
-                                ui.horizontal(|ui| {
+                                let render_row = |ui: &mut egui::Ui| {
                                     if !is_trash
                                         && icon_only_btn(
                                             ui,
@@ -1382,7 +1480,12 @@ pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState)
                                             ui_state.pending_trash_note = Some(note.note_id);
                                         }
                                     }
-                                });
+                                };
+                                if is_compact {
+                                    ui.horizontal_wrapped(render_row);
+                                } else {
+                                    ui.horizontal(render_row);
+                                }
                             });
                         }
                     }
@@ -1390,6 +1493,67 @@ pub(super) fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState)
             });
         });
     });
+
+    if is_compact && drawer_open {
+        let drawer_w = (screen_rect.width() * 0.82).min(280.0);
+        let backdrop_w = (screen_rect.width() - drawer_w).max(0.0);
+        if backdrop_w > 0.0 {
+            let backdrop_resp = egui::Area::new(egui::Id::unique("lib_drawer_backdrop"))
+                .order(egui::Order::Middle)
+                .fixed_pos(egui::pos2(screen_rect.min.x + drawer_w, screen_rect.min.y))
+                .interactable(true)
+                .show(ctx, |ui| {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(backdrop_w, screen_rect.height()),
+                        egui::Sense::click(),
+                    );
+                    ui.painter()
+                        .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
+                    resp
+                })
+                .inner;
+            if !drawer_opened_this_frame && backdrop_resp.clicked() {
+                ctx.data_mut(|d| d.insert_temp(drawer_open_id, false));
+            }
+        }
+
+        egui::Area::new(egui::Id::unique("lib_compact_drawer"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen_rect.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let panel_bg = if ui_state.dark_mode {
+                    egui::Color32::from_rgb(24, 27, 34)
+                } else {
+                    egui::Color32::from_rgb(248, 250, 252)
+                };
+                let border_col = if ui_state.dark_mode {
+                    egui::Color32::from_rgb(51, 65, 85)
+                } else {
+                    egui::Color32::from_rgb(203, 213, 225)
+                };
+                let frame_resp = egui::Frame::NONE
+                    .fill(panel_bg)
+                    .stroke(egui::Stroke::new(1.0, border_col))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_size(egui::vec2(drawer_w - 20.0, screen_rect.height() - 16.0));
+                        ui.set_max_size(egui::vec2(drawer_w - 20.0, screen_rect.height() - 16.0));
+                        render_library_sidebar_contents(
+                            ui,
+                            ctx,
+                            ui_state,
+                            true,
+                            drawer_open_id,
+                        );
+                    });
+                let r = frame_resp.response.rect;
+                ui.painter().line_segment(
+                    [egui::pos2(r.right(), r.top()), egui::pos2(r.right(), r.bottom())],
+                    egui::Stroke::new(1.0, border_col),
+                );
+            });
+    }
 }
 
 /// Formats a Unix timestamp in milliseconds as `YYYY-MM-DD` without external date crates.
