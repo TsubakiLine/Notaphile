@@ -390,11 +390,27 @@ impl CanvasController {
         copy.template_override = src.template_override;
         copy.background_override = src.background_override;
         copy.bookmarked = src.bookmarked;
+        copy.pdf_background = src.pdf_background;
+        let mut sticky_id_map = std::collections::HashMap::with_capacity(src.sticky_notes.len());
+        copy.sticky_notes = src
+            .sticky_notes
+            .into_iter()
+            .map(|mut st| {
+                let old_id = st.id;
+                let new_id = self.id_gen.next_sticky_id();
+                sticky_id_map.insert(old_id, new_id);
+                st.id = new_id;
+                st
+            })
+            .collect();
         copy.strokes = src
             .strokes
             .into_iter()
             .map(|mut s| {
                 s.id = self.id_gen.next_stroke_id();
+                if let Some(old_sticky) = s.sticky_id {
+                    s.sticky_id = sticky_id_map.get(&old_sticky).copied();
+                }
                 s
             })
             .collect();
@@ -412,14 +428,6 @@ impl CanvasController {
             .map(|mut img| {
                 img.id = self.id_gen.next_image_id();
                 img
-            })
-            .collect();
-        copy.sticky_notes = src
-            .sticky_notes
-            .into_iter()
-            .map(|mut st| {
-                st.id = self.id_gen.next_sticky_id();
-                st
             })
             .collect();
 
@@ -461,7 +469,13 @@ impl CanvasController {
             EditCommand::ReorderPage { from_idx, to_idx },
             &mut self.document,
         );
-        self.current_page_idx = to_idx;
+        if self.current_page_idx == from_idx {
+            self.current_page_idx = to_idx;
+        } else if from_idx < self.current_page_idx && to_idx >= self.current_page_idx {
+            self.current_page_idx -= 1;
+        } else if from_idx > self.current_page_idx && to_idx <= self.current_page_idx {
+            self.current_page_idx += 1;
+        }
         self.dirty_strokes = true;
         true
     }
@@ -1644,15 +1658,28 @@ impl CanvasController {
             if active.stroke.style.note_brush && active.stroke.style.tool == StrokeTool::Pen {
                 active.stroke.points =
                     smooth_note_brush_points(&active.stroke.points, self.note_brush_smoothing);
-            } else {
-                let base_pts = if self.smoothing >= 35 {
-                    let passes = if self.smoothing >= 75 { 2 } else { 1 };
+            } else if active.stroke.points.len() < crate::smoothing::MAX_SUBDIVIDED_STROKE_POINTS {
+                let base_pts = if self.smoothing >= 35
+                    && active.stroke.points.len() * 2 < crate::smoothing::MAX_SUBDIVIDED_STROKE_POINTS
+                {
+                    let passes = if self.smoothing >= 75
+                        && active.stroke.points.len() * 4
+                            < crate::smoothing::MAX_SUBDIVIDED_STROKE_POINTS
+                    {
+                        2
+                    } else {
+                        1
+                    };
                     chaikin_smooth(&active.stroke.points, passes)
                 } else {
                     active.stroke.points.clone()
                 };
-                let subdivided = catmull_rom_subdivide_adaptive(&base_pts, 0.65);
-                active.stroke.points = subdivided;
+                if base_pts.len() < crate::smoothing::MAX_SUBDIVIDED_STROKE_POINTS / 2 {
+                    let subdivided = catmull_rom_subdivide_adaptive(&base_pts, 0.65);
+                    active.stroke.points = subdivided;
+                } else {
+                    active.stroke.points = base_pts;
+                }
             }
         }
         if !self.document.infinite_canvas {
@@ -1755,25 +1782,25 @@ impl CanvasController {
 
         match self.eraser_mode {
             EraserMode::Whole => {
+                const MAX_SWEEP_STEPS: usize = 32;
                 let dist = (lx - ax).hypot(ly - ay);
-                let steps = ((dist / (radius * 0.5).max(2.0)).ceil() as usize).max(1);
-                let mut hit_ids = Vec::new();
+                let steps = ((dist / (radius * 0.5).max(2.0)).ceil() as usize).clamp(1, MAX_SWEEP_STEPS);
+                let mut hit_ids = std::collections::HashSet::new();
                 for s in 0..=steps {
                     let t = s as f32 / steps as f32;
                     let cx = ax + (lx - ax) * t;
                     let cy = ay + (ly - ay) * t;
                     for stroke in &page.strokes {
-                        if stroke_hit_test(stroke, cx, cy, radius)
-                            && !hit_ids.contains(&stroke.id)
-                        {
-                            hit_ids.push(stroke.id);
+                        if !hit_ids.contains(&stroke.id) && stroke_hit_test(stroke, cx, cy, radius) {
+                            hit_ids.insert(stroke.id);
                         }
                     }
                 }
                 if !hit_ids.is_empty() {
                     eraser.changed = true;
                     page.strokes.retain(|s| !hit_ids.contains(&s.id));
-                    let remaining_ids: Vec<StrokeId> = page.strokes.iter().map(|s| s.id).collect();
+                    let remaining_ids: std::collections::HashSet<StrokeId> =
+                        page.strokes.iter().map(|s| s.id).collect();
                     eraser.whole_removed = eraser
                         .initial_snapshot
                         .iter()

@@ -16,7 +16,9 @@ import android.provider.OpenableColumns
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.text.InputType
 import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.Keep
 import androidx.core.app.ActivityCompat
@@ -193,6 +195,7 @@ class NotaphileActivity : GameActivity() {
     }
 
     private var speechRecognizer: SpeechRecognizer? = null
+    @Volatile
     private var speechActive = false
     private var sttPipeRead: ParcelFileDescriptor? = null
     private var sttPipeWrite: java.io.OutputStream? = null
@@ -205,6 +208,7 @@ class NotaphileActivity : GameActivity() {
         sttPipeRead = null
     }
 
+    @Volatile
     private var sttRestarting = false
 
     @Keep
@@ -497,10 +501,11 @@ class NotaphileActivity : GameActivity() {
         val selectedHz = selectHighestDisplayRefreshRate()
         nativeSetDisplayMetrics(resources.displayMetrics.density, selectedHz)
 
-        mSurfaceView?.setOnHoverListener { _, event ->
-            forwardMotionEvent(event)
-            true
-        }
+        setImeEditorInfoFields(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+            EditorInfo.IME_ACTION_NONE,
+            EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        )
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {

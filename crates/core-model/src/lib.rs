@@ -9,7 +9,10 @@ pub mod stroke;
 pub mod tool;
 pub mod viewport;
 
-pub use canvas::{CanvasBoard, CanvasColor, CanvasEdge, CanvasNode, CanvasNodeKind, CanvasSide};
+pub use canvas::{
+    snap_to_grid, CanvasBoard, CanvasColor, CanvasEdge, CanvasNode, CanvasNodeKind, CanvasSide,
+    CardTextStyle, CANVAS_GRID_STEP,
+};
 pub use color::ColorRgba;
 pub use command::{EditCommand, UndoStack, MAX_UNDO_STEPS};
 pub use document::{NoteDocument, Page, PdfPageSource};
@@ -246,5 +249,78 @@ mod tests {
         assert_eq!(doc.canvas_board.nodes.len(), 1);
         assert!(stack.redo(&mut doc));
         assert_eq!(doc.canvas_board.nodes.len(), 4);
+    }
+
+    #[test]
+    fn max_element_id_tracks_highest_id_across_document() {
+        let id_gen = IdGenerator::new(1);
+        let mut doc = NoteDocument::new_obsidian_canvas(&id_gen, "IDs");
+        assert!(doc.max_element_id() >= doc.id.0);
+
+        doc.pages[0].sticky_notes.push(StickyNoteItem {
+            id: StickyNoteId(500),
+            rect: Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            text: String::new(),
+            color: StickyColor::Yellow,
+            ruling: StickyRuling::Blank,
+            group_id: None,
+        });
+        assert_eq!(doc.max_element_id(), 500);
+
+        doc.recordings.push(AudioRecordingMeta {
+            id: RecordingId(777),
+            name: "Rec".to_string(),
+            file_name: "rec_777.wav".to_string(),
+            duration_ms: 1000,
+            sample_rate_hz: 48000,
+            waveform_peaks: Vec::new(),
+            transcript: Vec::new(),
+        });
+        assert_eq!(doc.max_element_id(), 777);
+
+        doc.canvas_board.edges.push(CanvasEdge {
+            id: CanvasEdgeId(999),
+            from_node: CanvasNodeId(1),
+            from_side: CanvasSide::Right,
+            to_node: CanvasNodeId(2),
+            to_side: CanvasSide::Left,
+            label: String::new(),
+            color: CanvasColor::Cyan,
+            arrow_end: true,
+        });
+        assert_eq!(doc.max_element_id(), 999);
+    }
+
+    #[test]
+    fn canvas_grid_snapping_helpers() {
+        assert_eq!(snap_to_grid(29.0, CANVAS_GRID_STEP), 20.0);
+        assert_eq!(snap_to_grid(31.0, CANVAS_GRID_STEP), 40.0);
+        assert_eq!(snap_to_grid(-11.0, CANVAS_GRID_STEP), -20.0);
+        assert_eq!(snap_to_grid(13.5, 0.0), 13.5);
+        assert_eq!(snap_to_grid(13.5, -5.0), 13.5);
+        assert_eq!(snap_to_grid(13.5, f32::NAN), 13.5);
+
+        let id_gen = IdGenerator::new(1);
+        let card_id = id_gen.next_canvas_node_id();
+        let mut board = CanvasBoard::default();
+        let card = CanvasNode::new_card(card_id, 13.0, 27.0, "Snapped");
+        assert_eq!(card.rect.min_x, 20.0);
+        assert_eq!(card.rect.min_y, 20.0);
+        assert_eq!(card.rect.width(), 260.0);
+        assert_eq!(card.rect.height(), 140.0);
+        board.nodes.push(card);
+
+        board.translate_node(card_id, 7.0, -9.0);
+        board.snap_node_position(card_id, CANVAS_GRID_STEP);
+        let n = board.node(card_id).unwrap();
+        assert_eq!(n.rect.min_x, 20.0);
+        assert_eq!(n.rect.min_y, 20.0);
+
+        board.node_mut(card_id).unwrap().rect.max_x = 125.0; // w = 105 < 120
+        board.node_mut(card_id).unwrap().rect.max_y = 95.0; // h = 75 -> 80
+        board.snap_node_size(card_id, CANVAS_GRID_STEP, 120.0, 60.0);
+        let n = board.node(card_id).unwrap();
+        assert_eq!(n.rect.width(), 120.0);
+        assert_eq!(n.rect.height(), 80.0);
     }
 }

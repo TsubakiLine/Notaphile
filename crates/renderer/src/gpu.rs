@@ -136,7 +136,19 @@ impl GpuMeshBuffers {
             return;
         }
         if vertices.len() > self.vertex_capacity {
-            self.vertex_capacity = (vertices.len() * 2).next_power_of_two();
+            let max_verts =
+                (device.limits().max_buffer_size as usize) / std::mem::size_of::<StrokeVertex>();
+            if vertices.len() > max_verts {
+                log::warn!(
+                    "{label}_vb exceeds max_buffer_size ({} > {}), truncating draw",
+                    vertices.len(),
+                    max_verts
+                );
+                self.vertex_count = 0;
+                self.index_count = 0;
+                return;
+            }
+            self.vertex_capacity = (vertices.len() * 2).next_power_of_two().min(max_verts);
             self.vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("{label}_vb")),
                 size: (self.vertex_capacity * std::mem::size_of::<StrokeVertex>()) as u64,
@@ -145,7 +157,19 @@ impl GpuMeshBuffers {
             });
         }
         if indices.len() > self.index_capacity {
-            self.index_capacity = (indices.len() * 2).next_power_of_two();
+            let max_indices =
+                (device.limits().max_buffer_size as usize) / std::mem::size_of::<u32>();
+            if indices.len() > max_indices {
+                log::warn!(
+                    "{label}_ib exceeds max_buffer_size ({} > {}), truncating draw",
+                    indices.len(),
+                    max_indices
+                );
+                self.vertex_count = 0;
+                self.index_count = 0;
+                return;
+            }
+            self.index_capacity = (indices.len() * 2).next_power_of_two().min(max_indices);
             self.index_buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("{label}_ib")),
                 size: (self.index_capacity * std::mem::size_of::<u32>()) as u64,
@@ -746,7 +770,7 @@ impl NotaphileRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -798,6 +822,19 @@ impl NotaphileRenderer {
         rgba: &[u8],
     ) {
         if rgba.len() == (w * h * 4) as usize {
+            if self.ui_state.pdf_preview_textures.len() > 48 {
+                let to_drop = self.ui_state.pdf_preview_textures.len() - 48;
+                let keys: Vec<(String, u32)> = self
+                    .ui_state
+                    .pdf_preview_textures
+                    .keys()
+                    .take(to_drop)
+                    .cloned()
+                    .collect();
+                for k in keys {
+                    self.ui_state.pdf_preview_textures.remove(&k);
+                }
+            }
             let color_img =
                 egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba);
             let handle = self.egui_ctx.load_texture(
@@ -831,6 +868,12 @@ impl NotaphileRenderer {
         self.egui_ctx.egui_wants_keyboard_input()
     }
 
+    pub fn clear_text_focus(&self) {
+        if let Some(id) = self.egui_ctx.memory(|m| m.focused()) {
+            self.egui_ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+    }
+
     pub fn push_egui_event(&mut self, event: egui::Event) {
         self.pending_egui_events.push(event);
     }
@@ -853,13 +896,16 @@ impl NotaphileRenderer {
                     modifiers: egui::Modifiers::NONE,
                 });
             }
-            PointerAction::Up | PointerAction::PointerUp | PointerAction::Cancel => {
+            PointerAction::Up | PointerAction::PointerUp => {
                 self.pending_egui_events.push(egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
                     pressed: false,
                     modifiers: egui::Modifiers::NONE,
                 });
+                self.pending_egui_events.push(egui::Event::PointerGone);
+            }
+            PointerAction::Cancel => {
                 self.pending_egui_events.push(egui::Event::PointerGone);
             }
         }
@@ -1082,7 +1128,7 @@ impl NotaphileRenderer {
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                     });
@@ -1645,17 +1691,43 @@ impl NotaphileRenderer {
             + self.panes[0].over_ink_mesh.vertex_count
             + self.panes[0].dynamic_over_mesh.vertex_count;
 
+        if self.image_textures.len() > 64 {
+            let mut active = std::collections::HashSet::new();
+            for page in &workspace.primary.document.pages {
+                for img in &page.images {
+                    active.insert(img.id);
+                }
+            }
+            if workspace.split_enabled {
+                for page in &workspace.secondary.document.pages {
+                    for img in &page.images {
+                        active.insert(img.id);
+                    }
+                }
+            }
+            self.image_textures.retain(|id, _| active.contains(id));
+        }
+
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                 self.surface.configure(&self.device, &self.config);
+                for id in &freed_textures {
+                    self.egui_renderer.free_texture(id);
+                }
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                for id in &freed_textures {
+                    self.egui_renderer.free_texture(id);
+                }
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => {
+                for id in &freed_textures {
+                    self.egui_renderer.free_texture(id);
+                }
                 return Err("Surface texture validation error".to_string());
             }
         };
@@ -1735,23 +1807,62 @@ impl NotaphileRenderer {
             });
 
             self.draw_pane_region(&mut rpass, &self.panes[0], &self.panes[0].camera, left_r);
-            if workspace.primary.zoom_window.enabled {
+            if let Some(right_r) = right_opt {
+                self.draw_pane_region(&mut rpass, &self.panes[1], &self.panes[1].camera, right_r);
+            }
+        }
+
+        // Render Zoom Loupe(s) in a fresh render pass with cleared stencil so main-pane
+        // highlighter stencil values cannot clip loupe highlighter strokes.
+        let primary_loupe = workspace.primary.zoom_window.enabled;
+        let secondary_loupe = right_opt.is_some() && workspace.secondary.zoom_window.enabled;
+        if primary_loupe || secondary_loupe {
+            let (color_view, resolve_target) = if let Some(msaa) = &self.msaa_view {
+                (msaa, Some(&view))
+            } else {
+                (&view, None)
+            };
+            let mut lpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Notaphile Loupe Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.stencil_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if primary_loupe {
                 let lr = workspace
                     .primary
                     .zoom_window
                     .loupe_screen_rect(left_r.width(), left_r.height());
                 let loupe_screen = Rect::from_xywh(left_r.min_x, lr.min_y, lr.width(), lr.height());
                 self.draw_pane_region(
-                    &mut rpass,
+                    &mut lpass,
                     &self.panes[0],
                     &self.panes[0].loupe_camera,
                     loupe_screen,
                 );
             }
-
             if let Some(right_r) = right_opt {
-                self.draw_pane_region(&mut rpass, &self.panes[1], &self.panes[1].camera, right_r);
-                if workspace.secondary.zoom_window.enabled {
+                if secondary_loupe {
                     let lr = workspace
                         .secondary
                         .zoom_window
@@ -1759,13 +1870,47 @@ impl NotaphileRenderer {
                     let loupe_screen =
                         Rect::from_xywh(right_r.min_x, lr.min_y, lr.width(), lr.height());
                     self.draw_pane_region(
-                        &mut rpass,
+                        &mut lpass,
                         &self.panes[1],
                         &self.panes[1].loupe_camera,
                         loupe_screen,
                     );
                 }
             }
+        }
+
+        {
+            let (color_view, resolve_target) = if let Some(msaa) = &self.msaa_view {
+                (msaa, Some(&view))
+            } else {
+                (&view, None)
+            };
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Notaphile Egui Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.stencil_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
 
             // Reset full-screen viewport/scissor before rendering egui overlay
             rpass.set_viewport(0.0, 0.0, total_w, total_h, 0.0, 1.0);
@@ -1802,8 +1947,8 @@ pub struct DecodedImage {
 }
 
 const MAX_STATIC_DIM_PX: u32 = 1280;
-const MAX_GIF_DIM_PX: u32 = 640;
-const MAX_GIF_FRAMES: usize = 120;
+const MAX_GIF_DIM_PX: u32 = 512;
+const MAX_GIF_FRAMES: usize = 60;
 
 /// Decodes PNG/JPEG/GIF image bytes (including animated GIFs) using pure Rust `image`.
 /// Static images are capped to `1280px` longest side; animated GIFs are capped to `640px`

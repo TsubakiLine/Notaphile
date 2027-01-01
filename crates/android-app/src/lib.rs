@@ -29,6 +29,8 @@ mod android_runtime {
         let c = &workspace.primary;
         UserPreferences {
             recent_colors: ui.recent_colors.clone(),
+            favorite_colors: ui.favorite_colors.to_vec(),
+            favorite_sizes: ui.favorite_sizes.to_vec(),
             note_brush_smoothing: c.note_brush_smoothing,
             note_brush_width_pt: c.note_brush_width_pt,
             smoothing: c.smoothing,
@@ -51,6 +53,22 @@ mod android_runtime {
     fn apply_preferences(prefs: &UserPreferences, workspace: &mut SplitWorkspace, ui: &mut UiState) {
         if !prefs.recent_colors.is_empty() {
             ui.recent_colors = prefs.recent_colors.clone();
+        }
+        if prefs.favorite_colors.len() == 4 {
+            ui.favorite_colors = [
+                prefs.favorite_colors[0],
+                prefs.favorite_colors[1],
+                prefs.favorite_colors[2],
+                prefs.favorite_colors[3],
+            ];
+        }
+        if prefs.favorite_sizes.len() == 4 {
+            ui.favorite_sizes = [
+                prefs.favorite_sizes[0],
+                prefs.favorite_sizes[1],
+                prefs.favorite_sizes[2],
+                prefs.favorite_sizes[3],
+            ];
         }
         ui.dark_mode = prefs.dark_mode;
         ui.image_aspect_locked = prefs.image_aspect_locked;
@@ -137,6 +155,75 @@ mod android_runtime {
         }
     }
 
+    fn reseed_id_gen(doc: &NoteDocument, store: &LibraryStore) -> IdGenerator {
+        IdGenerator::new(doc.max_element_id().max(store.max_note_id()) + 1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_audio_before_switch(
+        app: &AndroidApp,
+        audio_engine: &mut audio_sync::AudioSyncEngine,
+        audio_dir: &std::path::Path,
+        active_transcript: &mut Vec<core_model::TranscriptSegment>,
+        workspace: &mut SplitWorkspace,
+        r: &mut NotaphileRenderer,
+        store: &LibraryStore,
+        primary_note_purged: bool,
+        context: &str,
+    ) {
+        if audio_engine.rec_status != RecordingStatus::Idle {
+            jni_bridge::stop_live_stt(app);
+            if let Ok(Some(mut meta)) = audio_engine.stop_recording(audio_dir) {
+                meta.transcript = std::mem::take(active_transcript);
+                r.ui_state.audio_live_segments.clear();
+                r.ui_state.audio_live_partial_transcript.clear();
+                workspace.primary.document.recordings.push(meta);
+            }
+        }
+        audio_engine.stop();
+        if !primary_note_purged {
+            if let Err(err) = store.save_note(&workspace.primary.document, None, now_ms()) {
+                log::error!("save_note before {context} failed: {err}");
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_into_primary_workspace(
+        doc: NoteDocument,
+        workspace: &mut SplitWorkspace,
+        store: &LibraryStore,
+        needs_autosave: &mut bool,
+        primary_note_purged: &mut bool,
+        last_saved_rev: &mut u64,
+        last_saved_pages_len: &mut usize,
+    ) {
+        let is_obsidian = doc.obsidian_canvas;
+        let is_infinite = doc.infinite_canvas;
+        workspace.primary.id_gen = reseed_id_gen(&doc, store);
+        workspace.primary.document = doc;
+        workspace.primary.undo_stack.clear();
+        workspace.primary.dirty_strokes = true;
+        workspace.primary.selection = None;
+        workspace.primary.selected_canvas_node = None;
+        workspace.primary.selected_canvas_edge = None;
+        workspace.primary.current_page_idx = 0;
+        *needs_autosave = false;
+        *primary_note_purged = false;
+        *last_saved_rev = workspace.primary.undo_stack.revision();
+        *last_saved_pages_len = workspace.primary.document.pages.len();
+        if is_obsidian {
+            workspace.primary.fit_canvas_bounds();
+        } else if is_infinite {
+            workspace.primary.viewport.zoom = 1.0;
+            workspace.primary.viewport.camera_x = -80.0;
+            workspace.primary.viewport.camera_y = -60.0;
+        } else {
+            let w = workspace.primary.document.max_page_width_pt();
+            workspace.primary.viewport.fit_page_width(w, 36.0);
+        }
+    }
+
     fn now_ms() -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -219,8 +306,8 @@ mod android_runtime {
             ) {
                 if let Some(first) = existing.first() {
                     if let Ok(doc) = s.load_note(first.note_id) {
+                        workspace.primary.id_gen = reseed_id_gen(&doc, s);
                         workspace.primary.document = doc;
-                        workspace.primary.id_gen = IdGenerator::new(s.max_note_id() + 1000);
                         workspace.primary.dirty_strokes = true;
                         loaded_existing_note = true;
                     }
@@ -237,15 +324,17 @@ mod android_runtime {
         let mut last_frame = Instant::now();
         let mut last_sample_instant = Instant::now();
         let mut last_edit_instant = Instant::now();
-        let mut last_saved_undo_len = workspace.primary.undo_stack.undo_len();
+        let mut last_saved_rev = workspace.primary.undo_stack.revision();
         let mut last_saved_pages_len = workspace.primary.document.pages.len();
         let mut needs_autosave = false;
+        let mut primary_note_purged = false;
         let mut pdf_tile_cache = PdfTileCache::new(128 * 1024 * 1024);
         let mut pending_pdf_import_append = false;
         let mut viewport_w = 2800.0_f32;
         let mut viewport_h = 1752.0_f32;
         let mut ime_visible = false;
         let mut prev_ime_text = String::new();
+        let mut last_screen = AppScreen::Editor;
         let mut loaded_prefs_once = false;
         let mut saved_prefs_snapshot: Option<UserPreferences> = None;
         let mut last_prefs_save = Instant::now();
@@ -254,7 +343,7 @@ mod android_runtime {
             let is_active = last_sample_instant.elapsed() < Duration::from_millis(500)
                 || workspace.primary.has_active_interaction()
                 || workspace.secondary.has_active_interaction()
-                || audio_engine.rec_status != RecordingStatus::Idle
+                || audio_engine.rec_status == RecordingStatus::Recording
                 || audio_engine.playback_status == PlaybackStatus::Playing
                 || !ui_captured_pointers.is_empty();
 
@@ -265,7 +354,7 @@ mod android_runtime {
                     Some(Duration::from_millis(33))
                 }
             } else {
-                Some(Duration::from_millis(50))
+                Some(Duration::from_millis(100))
             };
 
             let mut should_quit = false;
@@ -356,8 +445,44 @@ mod android_runtime {
                     }
                     MainEvent::Pause { .. } => {
                         resumed = false;
+                        if audio_engine.rec_status != RecordingStatus::Idle {
+                            jni_bridge::stop_live_stt(&app);
+                            if let Ok(Some(mut meta)) = audio_engine.stop_recording(&audio_dir) {
+                                if let Some(ref mut r) = renderer {
+                                    if !r.ui_state.audio_live_partial_transcript.is_empty() {
+                                        let end_ms = meta.duration_ms;
+                                        let start_ms = active_stt_segment_start_ms
+                                            .take()
+                                            .unwrap_or_else(|| end_ms.saturating_sub(2000));
+                                        active_transcript.push(core_model::TranscriptSegment {
+                                            start_ms,
+                                            end_ms,
+                                            text: std::mem::take(
+                                                &mut r.ui_state.audio_live_partial_transcript,
+                                            ),
+                                        });
+                                    }
+                                    r.ui_state.audio_live_segments.clear();
+                                }
+                                meta.transcript = std::mem::take(&mut active_transcript);
+                                workspace.primary.document.recordings.push(meta);
+                            }
+                        }
                         if let Some(ref s) = store {
-                            let _ = s.save_note(&workspace.primary.document, None, now_ms());
+                            if !primary_note_purged {
+                                if let Err(err) =
+                                    s.save_note(&workspace.primary.document, None, now_ms())
+                                {
+                                    log::error!("Pause save_note (primary) failed: {err}");
+                                }
+                            }
+                            if workspace.split_enabled {
+                                if let Err(err) =
+                                    s.save_note(&workspace.secondary.document, None, now_ms())
+                                {
+                                    log::error!("Pause save_note (secondary) failed: {err}");
+                                }
+                            }
                             needs_autosave = false;
                             if let Some(ref r) = renderer {
                                 let prefs = capture_preferences(&workspace, &r.ui_state);
@@ -367,8 +492,44 @@ mod android_runtime {
                         }
                     }
                     MainEvent::Destroy => {
+                        if audio_engine.rec_status != RecordingStatus::Idle {
+                            jni_bridge::stop_live_stt(&app);
+                            if let Ok(Some(mut meta)) = audio_engine.stop_recording(&audio_dir) {
+                                if let Some(ref mut r) = renderer {
+                                    if !r.ui_state.audio_live_partial_transcript.is_empty() {
+                                        let end_ms = meta.duration_ms;
+                                        let start_ms = active_stt_segment_start_ms
+                                            .take()
+                                            .unwrap_or_else(|| end_ms.saturating_sub(2000));
+                                        active_transcript.push(core_model::TranscriptSegment {
+                                            start_ms,
+                                            end_ms,
+                                            text: std::mem::take(
+                                                &mut r.ui_state.audio_live_partial_transcript,
+                                            ),
+                                        });
+                                    }
+                                    r.ui_state.audio_live_segments.clear();
+                                }
+                                meta.transcript = std::mem::take(&mut active_transcript);
+                                workspace.primary.document.recordings.push(meta);
+                            }
+                        }
                         if let Some(ref s) = store {
-                            let _ = s.save_note(&workspace.primary.document, None, now_ms());
+                            if !primary_note_purged {
+                                if let Err(err) =
+                                    s.save_note(&workspace.primary.document, None, now_ms())
+                                {
+                                    log::error!("Destroy save_note (primary) failed: {err}");
+                                }
+                            }
+                            if workspace.split_enabled {
+                                if let Err(err) =
+                                    s.save_note(&workspace.secondary.document, None, now_ms())
+                                {
+                                    log::error!("Destroy save_note (secondary) failed: {err}");
+                                }
+                            }
                             if let Some(ref r) = renderer {
                                 let prefs = capture_preferences(&workspace, &r.ui_state);
                                 let _ = s.save_preferences(&prefs);
@@ -416,7 +577,38 @@ mod android_runtime {
                         }
                         let added: String = state.text.chars().skip(common_chars).collect();
                         if !added.is_empty() {
-                            r.push_egui_event(renderer::egui::Event::Text(added));
+                            let mut chunk = String::new();
+                            for ch in added.chars() {
+                                if ch == '\r' {
+                                    continue;
+                                }
+                                if ch == '\n' {
+                                    if !chunk.is_empty() {
+                                        r.push_egui_event(renderer::egui::Event::Text(
+                                            std::mem::take(&mut chunk),
+                                        ));
+                                    }
+                                    r.push_egui_event(renderer::egui::Event::Key {
+                                        key: renderer::egui::Key::Enter,
+                                        physical_key: None,
+                                        pressed: true,
+                                        repeat: false,
+                                        modifiers: renderer::egui::Modifiers::NONE,
+                                    });
+                                    r.push_egui_event(renderer::egui::Event::Key {
+                                        key: renderer::egui::Key::Enter,
+                                        physical_key: None,
+                                        pressed: false,
+                                        repeat: false,
+                                        modifiers: renderer::egui::Modifiers::NONE,
+                                    });
+                                } else {
+                                    chunk.push(ch);
+                                }
+                            }
+                            if !chunk.is_empty() {
+                                r.push_egui_event(renderer::egui::Event::Text(chunk));
+                            }
                         }
                         prev_ime_text = state.text;
                     }
@@ -502,6 +694,17 @@ mod android_runtime {
                             PointerAction::Down | PointerAction::PointerDown => {
                                 let is_finger = !sample.tool_type.is_stylus()
                                     && sample.tool_type != ink_engine::ToolType::Mouse;
+                                if sample.action == PointerAction::Down {
+                                    if is_finger {
+                                        // ACTION_DOWN means no other pointers are active; clear any
+                                        // stale finger IDs whose Up/Cancel was dropped by the OS.
+                                        active_finger_downs.clear();
+                                        ui_captured_pointers.clear();
+                                    } else if !active_finger_downs.is_empty() {
+                                        active_finger_downs.clear();
+                                        ui_captured_pointers.clear();
+                                    }
+                                }
                                 if !in_library && is_finger {
                                     active_finger_downs.insert(sample.pointer_id, sample);
                                     if active_finger_downs.len() >= 2 {
@@ -532,6 +735,9 @@ mod android_runtime {
                                     ui_captured_pointers.insert(sample.pointer_id);
                                     r.push_egui_pointer_event(&sample);
                                 } else {
+                                    if r.wants_keyboard_input() {
+                                        r.clear_text_focus();
+                                    }
                                     workspace.route_sample(sample, viewport_w, viewport_h);
                                 }
                             }
@@ -548,11 +754,23 @@ mod android_runtime {
                             PointerAction::Up
                             | PointerAction::PointerUp
                             | PointerAction::Cancel => {
-                                active_finger_downs.remove(&sample.pointer_id);
-                                if ui_captured_pointers.remove(&sample.pointer_id) || in_library {
-                                    r.push_egui_pointer_event(&sample);
+                                if sample.action == PointerAction::Cancel {
+                                    active_finger_downs.clear();
+                                    let was_ui = !ui_captured_pointers.is_empty() || in_library;
+                                    ui_captured_pointers.clear();
+                                    if was_ui {
+                                        r.push_egui_pointer_event(&sample);
+                                    } else {
+                                        workspace.route_sample(sample, viewport_w, viewport_h);
+                                    }
                                 } else {
-                                    workspace.route_sample(sample, viewport_w, viewport_h);
+                                    active_finger_downs.remove(&sample.pointer_id);
+                                    if ui_captured_pointers.remove(&sample.pointer_id) || in_library
+                                    {
+                                        r.push_egui_pointer_event(&sample);
+                                    } else {
+                                        workspace.route_sample(sample, viewport_w, viewport_h);
+                                    }
                                 }
                             }
                         }
@@ -562,11 +780,12 @@ mod android_runtime {
                 }
             }
 
-            // Detect edits for debounced autosave
-            let cur_undo = workspace.primary.undo_stack.undo_len();
+            // Detect edits for debounced autosave (using monotonic UndoStack revision)
+            let cur_rev = workspace.primary.undo_stack.revision();
             let cur_pages = workspace.primary.document.pages.len();
-            if cur_undo != last_saved_undo_len || cur_pages != last_saved_pages_len {
-                last_saved_undo_len = cur_undo;
+            if !primary_note_purged && (cur_rev != last_saved_rev || cur_pages != last_saved_pages_len)
+            {
+                last_saved_rev = cur_rev;
                 last_saved_pages_len = cur_pages;
                 last_edit_instant = Instant::now();
                 needs_autosave = true;
@@ -827,15 +1046,25 @@ mod android_runtime {
                     }
 
                     if let Some(ref s) = store {
-                        if r.ui_state.pending_save_now
-                            || (needs_autosave && last_edit_instant.elapsed() >= Duration::from_secs(2))
+                        if !primary_note_purged
+                            && (r.ui_state.pending_save_now
+                                || (needs_autosave
+                                    && last_edit_instant.elapsed() >= Duration::from_secs(2)))
                         {
                             r.ui_state.pending_save_now = false;
-                            if s.save_note(&workspace.primary.document, None, now_ms()).is_ok() {
-                                needs_autosave = false;
-                                r.ui_state.autosave_status = "Saved".to_string();
-                                r.ui_state.library_needs_refresh = true;
+                            match s.save_note(&workspace.primary.document, None, now_ms()) {
+                                Ok(()) => {
+                                    needs_autosave = false;
+                                    r.ui_state.autosave_status = "Saved".to_string();
+                                    r.ui_state.library_needs_refresh = true;
+                                }
+                                Err(err) => {
+                                    log::error!("Autosave save_note failed: {err}");
+                                    r.ui_state.autosave_status = "Save failed".to_string();
+                                }
                             }
+                        } else if r.ui_state.pending_save_now {
+                            r.ui_state.pending_save_now = false;
                         }
 
                         if let Some(div_id) = r.ui_state.pending_toggle_divider.take() {
@@ -853,6 +1082,52 @@ mod android_runtime {
                         }
                         if let Some((subj_id, name)) = r.ui_state.pending_rename_subject.take() {
                             let _ = s.rename_subject(subj_id, &name);
+                            r.ui_state.library_needs_refresh = true;
+                        }
+                        if let Some((note_id, new_title)) = r.ui_state.pending_rename_note.take() {
+                            let subj_id = r
+                                .ui_state
+                                .cached_notes
+                                .iter()
+                                .find(|n| n.note_id == note_id)
+                                .and_then(|n| n.subject_id);
+                            if workspace.primary.document.id == note_id {
+                                workspace.primary.document.title = new_title;
+                                if let Err(err) =
+                                    s.save_note(&workspace.primary.document, subj_id, now_ms())
+                                {
+                                    log::error!("rename_note save (primary) failed: {err}");
+                                } else {
+                                    needs_autosave = false;
+                                }
+                            } else if let Ok(mut doc) = s.load_note(note_id) {
+                                doc.title = new_title;
+                                if let Err(err) = s.save_note(&doc, subj_id, now_ms()) {
+                                    log::error!("rename_note save failed: {err}");
+                                }
+                            }
+                            r.ui_state.library_needs_refresh = true;
+                        }
+                        if let Some((note_id, subj_id)) = r.ui_state.pending_move_note.take() {
+                            let _ = s.move_note_to_subject(note_id, subj_id);
+                            r.ui_state.library_needs_refresh = true;
+                        }
+                        if !r.ui_state.pending_delete_subjects.is_empty() {
+                            let ids = std::mem::take(&mut r.ui_state.pending_delete_subjects);
+                            for id in ids {
+                                let _ = s.delete_subject(id);
+                                if r.ui_state.library_filter == storage::LibraryFilter::Subject(id)
+                                {
+                                    r.ui_state.library_filter = storage::LibraryFilter::AllNotes;
+                                }
+                            }
+                            r.ui_state.library_needs_refresh = true;
+                        }
+                        if !r.ui_state.pending_delete_dividers.is_empty() {
+                            let ids = std::mem::take(&mut r.ui_state.pending_delete_dividers);
+                            for id in ids {
+                                let _ = s.delete_divider(id);
+                            }
                             r.ui_state.library_needs_refresh = true;
                         }
                         if let Some(ids) = r.ui_state.pending_reorder_dividers.take() {
@@ -884,12 +1159,57 @@ mod android_runtime {
                             r.ui_state.library_needs_refresh = true;
                         }
                         if let Some(nid) = r.ui_state.pending_purge_note.take() {
+                            if let Ok(doc) = s.load_note(nid) {
+                                for rec in &doc.recordings {
+                                    let _ = std::fs::remove_file(audio_dir.join(&rec.file_name));
+                                }
+                            }
                             let _ = s.purge_note(nid);
+                            if workspace.primary.document.id == nid {
+                                primary_note_purged = true;
+                                needs_autosave = false;
+                                r.ui_state.screen = AppScreen::Library;
+                            }
+                            r.ui_state.library_needs_refresh = true;
+                        }
+                        if r.ui_state.pending_empty_trash {
+                            r.ui_state.pending_empty_trash = false;
+                            if let Ok(trashed) = s.query_notes(
+                                storage::LibraryFilter::Trash,
+                                storage::SortOrder::ModifiedDesc,
+                                "",
+                            ) {
+                                for n in trashed {
+                                    if let Ok(doc) = s.load_note(n.note_id) {
+                                        for rec in &doc.recordings {
+                                            let _ = std::fs::remove_file(
+                                                audio_dir.join(&rec.file_name),
+                                            );
+                                        }
+                                    }
+                                    let _ = s.purge_note(n.note_id);
+                                    if workspace.primary.document.id == n.note_id {
+                                        primary_note_purged = true;
+                                        needs_autosave = false;
+                                        r.ui_state.screen = AppScreen::Library;
+                                    }
+                                }
+                            }
                             r.ui_state.library_needs_refresh = true;
                         }
                         if let Some((title, subj_id, tpl, bg, infinite)) = r.ui_state.pending_create_note.take() {
-                            let _ = s.save_note(&workspace.primary.document, None, now_ms());
-                            let next_gen = IdGenerator::new(s.max_note_id() + 100);
+                            finalize_audio_before_switch(
+                                &app,
+                                &mut audio_engine,
+                                &audio_dir,
+                                &mut active_transcript,
+                                &mut workspace,
+                                r,
+                                s,
+                                primary_note_purged,
+                                "create_note",
+                            );
+                            let next_gen = reseed_id_gen(&workspace.primary.document, s);
                             let mut doc = if infinite {
                                 NoteDocument::new_infinite(&next_gen, title)
                             } else {
@@ -897,37 +1217,50 @@ mod android_runtime {
                             };
                             doc.default_template = tpl;
                             doc.default_background = bg;
-                            let _ = s.save_note(&doc, subj_id, now_ms());
-                            workspace.primary.document = doc;
-                            workspace.primary.dirty_strokes = true;
-                            workspace.primary.selection = None;
-                            workspace.primary.current_page_idx = 0;
-                            if infinite {
-                                workspace.primary.viewport.zoom = 1.0;
-                                workspace.primary.viewport.camera_x = -80.0;
-                                workspace.primary.viewport.camera_y = -60.0;
-                            } else {
-                                let w = workspace.primary.document.max_page_width_pt();
-                                workspace.primary.viewport.fit_page_width(w, 36.0);
+                            if let Err(err) = s.save_note(&doc, subj_id, now_ms()) {
+                                log::error!("save_note for new note failed: {err}");
                             }
+                            load_into_primary_workspace(
+                                doc,
+                                &mut workspace,
+                                s,
+                                &mut needs_autosave,
+                                &mut primary_note_purged,
+                                &mut last_saved_rev,
+                                &mut last_saved_pages_len,
+                            );
                             r.ui_state.screen = AppScreen::Editor;
                             r.ui_state.library_needs_refresh = true;
                         }
                         if let Some((title, subj_id, bg)) =
                             r.ui_state.pending_create_canvas.take()
                         {
-                            let _ = s.save_note(&workspace.primary.document, None, now_ms());
-                            let next_gen = IdGenerator::new(s.max_note_id() + 100);
+                            finalize_audio_before_switch(
+                                &app,
+                                &mut audio_engine,
+                                &audio_dir,
+                                &mut active_transcript,
+                                &mut workspace,
+                                r,
+                                s,
+                                primary_note_purged,
+                                "create_canvas",
+                            );
+                            let next_gen = reseed_id_gen(&workspace.primary.document, s);
                             let mut doc = NoteDocument::new_obsidian_canvas(&next_gen, title);
                             doc.default_background = bg;
-                            let _ = s.save_note(&doc, subj_id, now_ms());
-                            workspace.primary.document = doc;
-                            workspace.primary.dirty_strokes = true;
-                            workspace.primary.selection = None;
-                            workspace.primary.selected_canvas_node = None;
-                            workspace.primary.selected_canvas_edge = None;
-                            workspace.primary.current_page_idx = 0;
-                            workspace.primary.fit_canvas_bounds();
+                            if let Err(err) = s.save_note(&doc, subj_id, now_ms()) {
+                                log::error!("save_note for new canvas failed: {err}");
+                            }
+                            load_into_primary_workspace(
+                                doc,
+                                &mut workspace,
+                                s,
+                                &mut needs_autosave,
+                                &mut primary_note_purged,
+                                &mut last_saved_rev,
+                                &mut last_saved_pages_len,
+                            );
                             r.ui_state.return_to_canvas_id = None;
                             r.ui_state.screen = AppScreen::Editor;
                             r.ui_state.library_needs_refresh = true;
@@ -935,51 +1268,53 @@ mod android_runtime {
                         if let Some((target_id, source_canvas_id)) =
                             r.ui_state.pending_open_linked_note.take()
                         {
-                            let _ = s.save_note(&workspace.primary.document, None, now_ms());
+                            finalize_audio_before_switch(
+                                &app,
+                                &mut audio_engine,
+                                &audio_dir,
+                                &mut active_transcript,
+                                &mut workspace,
+                                r,
+                                s,
+                                primary_note_purged,
+                                "open_linked_note",
+                            );
                             if let Ok(doc) = s.load_note(target_id) {
-                                let is_obsidian = doc.obsidian_canvas;
-                                let is_infinite = doc.infinite_canvas;
-                                workspace.primary.document = doc;
-                                workspace.primary.dirty_strokes = true;
-                                workspace.primary.selection = None;
-                                workspace.primary.selected_canvas_node = None;
-                                workspace.primary.selected_canvas_edge = None;
-                                workspace.primary.current_page_idx = 0;
-                                if is_obsidian {
-                                    workspace.primary.fit_canvas_bounds();
-                                } else if is_infinite {
-                                    workspace.primary.viewport.zoom = 1.0;
-                                    workspace.primary.viewport.camera_x = -80.0;
-                                    workspace.primary.viewport.camera_y = -60.0;
-                                } else {
-                                    let w = workspace.primary.document.max_page_width_pt();
-                                    workspace.primary.viewport.fit_page_width(w, 36.0);
-                                }
+                                load_into_primary_workspace(
+                                    doc,
+                                    &mut workspace,
+                                    s,
+                                    &mut needs_autosave,
+                                    &mut primary_note_purged,
+                                    &mut last_saved_rev,
+                                    &mut last_saved_pages_len,
+                                );
                                 r.ui_state.return_to_canvas_id = Some(source_canvas_id);
                                 r.ui_state.screen = AppScreen::Editor;
                             }
                         }
                         if let Some(nid) = r.ui_state.pending_open_note.take() {
-                            let _ = s.save_note(&workspace.primary.document, None, now_ms());
+                            finalize_audio_before_switch(
+                                &app,
+                                &mut audio_engine,
+                                &audio_dir,
+                                &mut active_transcript,
+                                &mut workspace,
+                                r,
+                                s,
+                                primary_note_purged,
+                                "open_note",
+                            );
                             if let Ok(doc) = s.load_note(nid) {
-                                let is_obsidian = doc.obsidian_canvas;
-                                let is_infinite = doc.infinite_canvas;
-                                workspace.primary.document = doc;
-                                workspace.primary.dirty_strokes = true;
-                                workspace.primary.selection = None;
-                                workspace.primary.selected_canvas_node = None;
-                                workspace.primary.selected_canvas_edge = None;
-                                workspace.primary.current_page_idx = 0;
-                                if is_obsidian {
-                                    workspace.primary.fit_canvas_bounds();
-                                } else if is_infinite {
-                                    workspace.primary.viewport.zoom = 1.0;
-                                    workspace.primary.viewport.camera_x = -80.0;
-                                    workspace.primary.viewport.camera_y = -60.0;
-                                } else {
-                                    let w = workspace.primary.document.max_page_width_pt();
-                                    workspace.primary.viewport.fit_page_width(w, 36.0);
-                                }
+                                load_into_primary_workspace(
+                                    doc,
+                                    &mut workspace,
+                                    s,
+                                    &mut needs_autosave,
+                                    &mut primary_note_purged,
+                                    &mut last_saved_rev,
+                                    &mut last_saved_pages_len,
+                                );
                                 if r.ui_state.screen == AppScreen::Library {
                                     r.ui_state.return_to_canvas_id = None;
                                 }
@@ -1012,14 +1347,15 @@ mod android_runtime {
                                     }
                                     let page_count = dims.len();
                                     if pending_pdf_import_append {
-                                        let next_gen = IdGenerator::new(
-                                            s.max_note_id() + workspace.primary.document.pages.len() as u64 + 500,
-                                        );
+                                        let next_gen =
+                                            reseed_id_gen(&workspace.primary.document, s);
                                         let start_idx = workspace.primary.document.append_pdf_pages(
                                             &next_gen,
                                             pdf_id,
                                             &dims,
                                         );
+                                        workspace.primary.id_gen =
+                                            reseed_id_gen(&workspace.primary.document, s);
                                         workspace.primary.current_page_idx = start_idx;
                                         workspace.primary.dirty_strokes = true;
                                         workspace.primary.jump_to_page(start_idx);
@@ -1029,8 +1365,19 @@ mod android_runtime {
                                             picked_pdf.file_name
                                         ));
                                     } else {
-                                        let _ = s.save_note(&workspace.primary.document, None, now_ms());
-                                        let next_gen = IdGenerator::new(s.max_note_id() + 200);
+                                        finalize_audio_before_switch(
+                                            &app,
+                                            &mut audio_engine,
+                                            &audio_dir,
+                                            &mut active_transcript,
+                                            &mut workspace,
+                                            r,
+                                            s,
+                                            primary_note_purged,
+                                            "pdf import",
+                                        );
+                                        let next_gen =
+                                            reseed_id_gen(&workspace.primary.document, s);
                                         let title = picked_pdf
                                             .file_name
                                             .strip_suffix(".pdf")
@@ -1040,13 +1387,18 @@ mod android_runtime {
                                         let mut doc = NoteDocument::new_default(&next_gen, title);
                                         doc.pages.clear();
                                         doc.append_pdf_pages(&next_gen, pdf_id, &dims);
-                                        let _ = s.save_note(&doc, None, now_ms());
-                                        workspace.primary.document = doc;
-                                        workspace.primary.dirty_strokes = true;
-                                        workspace.primary.selection = None;
-                                        workspace.primary.current_page_idx = 0;
-                                        let w = workspace.primary.document.max_page_width_pt();
-                                        workspace.primary.viewport.fit_page_width(w, 36.0);
+                                        if let Err(err) = s.save_note(&doc, None, now_ms()) {
+                                            log::error!("save_note for imported pdf failed: {err}");
+                                        }
+                                        load_into_primary_workspace(
+                                            doc,
+                                            &mut workspace,
+                                            s,
+                                            &mut needs_autosave,
+                                            &mut primary_note_purged,
+                                            &mut last_saved_rev,
+                                            &mut last_saved_pages_len,
+                                        );
                                         r.ui_state.screen = AppScreen::Editor;
                                         r.ui_state.library_needs_refresh = true;
                                         r.ui_state.pdf_status_toast = Some(format!(
@@ -1219,10 +1571,16 @@ mod android_runtime {
                                     continue;
                                 }
                                 let (tw, th) = (480u32, 660u32);
-                                let rgba_opt = if let Some((_, tile)) =
+                                let rgba_opt = if rendered_thumb {
+                                    r.ui_state
+                                        .pending_pdf_preview_requests
+                                        .push((pdf_id.clone(), page_idx));
+                                    None
+                                } else if let Some((_, tile)) =
                                     pdf_tile_cache.get_best_match(&pdf_id, page_idx, 100)
                                 {
                                     if tile.width_px > 0 && tile.height_px > 0 {
+                                        rendered_thumb = true;
                                         let mut out = vec![0u8; (tw * th * 4) as usize];
                                         for y in 0..th {
                                             let sy = (y as u64 * tile.height_px as u64 / th as u64)
@@ -1269,6 +1627,16 @@ mod android_runtime {
                             }
                         }
 
+                        if r.ui_state.screen != last_screen {
+                            last_screen = r.ui_state.screen;
+                            ui_captured_pointers.clear();
+                            active_finger_downs.clear();
+                            workspace.primary.gestures.reset();
+                            workspace.secondary.gestures.reset();
+                            workspace.primary.palm_rejection.hover.active = false;
+                            workspace.secondary.palm_rejection.hover.active = false;
+                            r.clear_text_focus();
+                        }
                         if r.ui_state.library_needs_refresh {
                             refresh_library_cache(s, r);
                         }

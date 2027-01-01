@@ -5,7 +5,7 @@ use core_model::{
     CanvasNodeKind, CanvasSide, ColorRgba, EditCommand, EraserMode, FontFamily, GridSpacing,
     ImageItem, LaserMode, LassoMode, LineSpacing, ListStyle, NoteId, PaperBackground,
     PaperTemplate, PenMode, PressureCurve, PressureCurvePreset, RecordingId, Rect, ScrollMode,
-    StickyColor, StickyRuling, StrokePattern, TextAlign,
+    StickyColor, StrokePattern, TextAlign,
 };
 use ink_engine::{CanvasController, PaneId, SplitWorkspace};
 use std::collections::HashMap;
@@ -43,6 +43,7 @@ pub struct UiState {
     pub eyedropper_pdf_request: Option<(String, usize, f32, f32)>,
     pub eyedropper_pdf_color: Option<ColorRgba>,
     pub favorite_colors: [ColorRgba; 4],
+    pub favorite_sizes: [f32; 4],
     pub recent_colors: Vec<ColorRgba>,
     pub fps_ema: f32,
     pub frame_time_ms: f32,
@@ -87,6 +88,7 @@ pub struct UiState {
     pub pending_trash_note: Option<NoteId>,
     pub pending_restore_note: Option<NoteId>,
     pub pending_purge_note: Option<NoteId>,
+    pub pending_empty_trash: bool,
     pub pending_toggle_fav: Option<(NoteId, bool)>,
     pub pending_create_divider: Option<String>,
     pub pending_create_subject: Option<(Option<i64>, String)>,
@@ -94,6 +96,13 @@ pub struct UiState {
     pub pending_update_subject_color: Option<(i64, String)>,
     pub pending_rename_divider: Option<(i64, String)>,
     pub pending_rename_subject: Option<(i64, String)>,
+    pub pending_rename_note: Option<(NoteId, String)>,
+    pub pending_move_note: Option<(NoteId, Option<i64>)>,
+    pub pending_delete_subjects: Vec<i64>,
+    pub pending_delete_dividers: Vec<i64>,
+    pub library_select_mode: bool,
+    pub library_selected_subjects: Vec<i64>,
+    pub library_selected_dividers: Vec<i64>,
     pub pending_reorder_dividers: Option<Vec<i64>>,
     pub pending_reorder_subjects: Option<(Option<i64>, Vec<i64>)>,
     pub library_drag_divider: Option<(i64, f32)>,
@@ -166,6 +175,7 @@ impl Default for UiState {
                 ColorRgba::from_rgba8(120, 128, 140, 255),
                 ColorRgba::BLUE,
             ],
+            favorite_sizes: [1.5, 3.0, 6.0, 12.0],
             recent_colors: vec![
                 ColorRgba::BLACK,
                 ColorRgba::BLUE,
@@ -213,6 +223,7 @@ impl Default for UiState {
             pending_trash_note: None,
             pending_restore_note: None,
             pending_purge_note: None,
+            pending_empty_trash: false,
             pending_toggle_fav: None,
             pending_create_divider: None,
             pending_create_subject: None,
@@ -220,6 +231,13 @@ impl Default for UiState {
             pending_update_subject_color: None,
             pending_rename_divider: None,
             pending_rename_subject: None,
+            pending_rename_note: None,
+            pending_move_note: None,
+            pending_delete_subjects: Vec::new(),
+            pending_delete_dividers: Vec::new(),
+            library_select_mode: false,
+            library_selected_subjects: Vec::new(),
+            library_selected_dividers: Vec::new(),
             pending_reorder_dividers: None,
             pending_reorder_subjects: None,
             library_drag_divider: None,
@@ -450,7 +468,165 @@ fn trigger_insert_image(controller: &mut CanvasController, ui_state: &mut UiStat
     }
 }
 
+pub(super) fn muted_checked_color(base: egui::Color32) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 125)
+}
+
+pub(super) fn paint_obsidian_checkbox(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    checked: bool,
+    stroke_col: egui::Color32,
+    accent_col: egui::Color32,
+) {
+    let cr = (rect.width() * 0.22).clamp(1.5, 4.0);
+    if checked {
+        painter.rect_filled(rect, cr, accent_col);
+        let st = egui::Stroke::new((rect.width() * 0.14).clamp(1.2, 2.4), egui::Color32::WHITE);
+        let p1 = egui::pos2(rect.min.x + rect.width() * 0.22, rect.min.y + rect.height() * 0.52);
+        let p2 = egui::pos2(rect.min.x + rect.width() * 0.43, rect.min.y + rect.height() * 0.74);
+        let p3 = egui::pos2(rect.min.x + rect.width() * 0.79, rect.min.y + rect.height() * 0.28);
+        painter.line_segment([p1, p2], st);
+        painter.line_segment([p2, p3], st);
+    } else {
+        painter.rect_stroke(
+            rect,
+            cr,
+            egui::Stroke::new(
+                (rect.width() * 0.11).clamp(1.0, 2.0),
+                egui::Color32::from_rgba_unmultiplied(
+                    stroke_col.r(),
+                    stroke_col.g(),
+                    stroke_col.b(),
+                    175,
+                ),
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+pub(super) fn rich_font_family(family: FontFamily, bold: bool) -> egui::FontFamily {
+    match (family, bold) {
+        (FontFamily::Sans, false) => egui::FontFamily::Proportional,
+        (FontFamily::Sans, true) => egui::FontFamily::Name("sans_bold".into()),
+        (FontFamily::Serif, false) => egui::FontFamily::Name("serif".into()),
+        (FontFamily::Serif, true) => egui::FontFamily::Name("serif_bold".into()),
+        (FontFamily::Mono, false) => egui::FontFamily::Monospace,
+        (FontFamily::Mono, true) => egui::FontFamily::Name("mono_bold".into()),
+    }
+}
+
+fn ensure_rich_text_fonts(ctx: &egui::Context) {
+    let loaded_id = egui::Id::unique("notaphile_rich_fonts_loaded");
+    if ctx.data(|d| d.get_temp::<bool>(loaded_id).unwrap_or(false)) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(loaded_id, true));
+
+    let mut defs = egui::FontDefinitions::default();
+    let prop_fallback = defs
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mono_fallback = defs
+        .families
+        .get(&egui::FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+
+    let load_first = |defs: &mut egui::FontDefinitions, key: &str, paths: &[&str]| -> bool {
+        for p in paths {
+            if let Ok(bytes) = std::fs::read(p) {
+                defs.font_data.insert(
+                    key.to_owned(),
+                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                );
+                return true;
+            }
+        }
+        false
+    };
+
+    let has_sans_bold = load_first(
+        &mut defs,
+        "sys_sans_bold",
+        &[
+            "/system/fonts/Roboto-Bold.ttf",
+            "/system/fonts/DroidSans-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        ],
+    );
+    let has_serif = load_first(
+        &mut defs,
+        "sys_serif",
+        &[
+            "/system/fonts/NotoSerif-Regular.ttf",
+            "/system/fonts/DroidSerif-Regular.ttf",
+            "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+        ],
+    );
+    let has_serif_bold = load_first(
+        &mut defs,
+        "sys_serif_bold",
+        &[
+            "/system/fonts/NotoSerif-Bold.ttf",
+            "/system/fonts/DroidSerif-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf",
+        ],
+    );
+    let has_mono_bold = load_first(
+        &mut defs,
+        "sys_mono_bold",
+        &[
+            "/system/fonts/RobotoMono-Bold.ttf",
+            "/system/fonts/DroidSans-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
+        ],
+    );
+
+    let mut sans_bold_list = Vec::new();
+    if has_sans_bold {
+        sans_bold_list.push("sys_sans_bold".to_owned());
+    }
+    sans_bold_list.extend(prop_fallback.clone());
+    defs.families
+        .insert(egui::FontFamily::Name("sans_bold".into()), sans_bold_list);
+
+    let mut serif_list = Vec::new();
+    if has_serif {
+        serif_list.push("sys_serif".to_owned());
+    }
+    serif_list.extend(prop_fallback.clone());
+    defs.families
+        .insert(egui::FontFamily::Name("serif".into()), serif_list);
+
+    let mut serif_bold_list = Vec::new();
+    if has_serif_bold {
+        serif_bold_list.push("sys_serif_bold".to_owned());
+    } else if has_sans_bold {
+        serif_bold_list.push("sys_sans_bold".to_owned());
+    }
+    serif_bold_list.extend(prop_fallback);
+    defs.families
+        .insert(egui::FontFamily::Name("serif_bold".into()), serif_bold_list);
+
+    let mut mono_bold_list = Vec::new();
+    if has_mono_bold {
+        mono_bold_list.push("sys_mono_bold".to_owned());
+    } else if has_sans_bold {
+        mono_bold_list.push("sys_sans_bold".to_owned());
+    }
+    mono_bold_list.extend(mono_fallback);
+    defs.families
+        .insert(egui::FontFamily::Name("mono_bold".into()), mono_bold_list);
+
+    ctx.set_fonts(defs);
+}
+
 fn apply_tablet_theme(ctx: &egui::Context, dark_mode: bool) {
+    ensure_rich_text_fonts(ctx);
     let theme = if dark_mode {
         egui::Theme::Dark
     } else {
@@ -1330,22 +1506,7 @@ fn render_csp_brush_panel(
                     });
                 }
 
-                if controller.active_tool == ActiveTool::Pen && controller.pen_style.note_brush {
-                    ui.add(
-                        egui::Slider::new(&mut controller.note_brush_smoothing, 0..=100)
-                            .text("Note Smooth"),
-                    );
-                    ui.horizontal(|ui| {
-                        for &(lbl, lvl) in &[("Light", 25_u8), ("Balanced", 55), ("Silky", 80)] {
-                            if ui
-                                .selectable_label(controller.note_brush_smoothing == lvl, lbl)
-                                .clicked()
-                            {
-                                controller.note_brush_smoothing = lvl;
-                            }
-                        }
-                    });
-                } else {
+                if !(controller.active_tool == ActiveTool::Pen && controller.pen_style.note_brush) {
                     ui.add(
                         egui::Slider::new(&mut controller.smoothing, 0..=100).text("Art Smoothing"),
                     );
@@ -1491,1909 +1652,13 @@ fn render_csp_brush_panel(
         });
 }
 
-fn render_pane_overlays(
-    ctx: &egui::Context,
-    controller: &mut CanvasController,
-    pane_rect_px: Rect,
-    pane_tag: &str,
-    ui_state: &mut UiState,
-) {
-    let density = controller.viewport.density.max(0.5);
-    let pane_offset_dp = egui::vec2(pane_rect_px.min_x / density, pane_rect_px.min_y / density);
-    let pane_clip_dp = egui::Rect::from_min_size(
-        egui::pos2(pane_offset_dp.x, pane_offset_dp.y),
-        egui::vec2(pane_rect_px.width() / density, pane_rect_px.height() / density),
-    );
-    let visible_world = controller.viewport.visible_world_rect();
-    let visible_pages = controller
-        .document
-        .visible_pages_for_mode(visible_world, controller.scroll_mode);
 
-    let mut pending_text_updates: Vec<(usize, core_model::TextBoxItem, core_model::TextBoxItem)> =
-        Vec::new();
-    let mut pending_sticky_updates: Vec<(usize, core_model::StickyNoteItem, core_model::StickyNoteItem)> =
-        Vec::new();
-    let mut pending_image_updates: Vec<(usize, ImageItem, ImageItem)> = Vec::new();
-    let mut pending_delete_text: Option<(usize, usize)> = None;
-    let mut pending_delete_sticky: Option<(usize, usize)> = None;
-    let mut pending_delete_image: Option<(usize, usize)> = None;
+mod canvas;
+mod library;
+mod overlays;
 
-    for (page_idx, page_world) in visible_pages {
-        let Some(page) = controller.document.pages.get(page_idx) else {
-            continue;
-        };
-
-        // 1. Images (pixels rendered in wgpu beneath ink strokes; only show interactive
-        // overlay/border/handles when the image is selected so unselected images stay static
-        // and ink draws cleanly above them).
-        if controller.selected_image.is_none() {
-            ui_state.crop_mode_image_id = None;
-        }
-        for (idx, img) in page.images.iter().enumerate() {
-            let is_sel = controller.selected_image == Some((page_idx, img.id));
-            if !is_sel {
-                continue;
-            }
-            let (origin_x, origin_y) = if controller.document.infinite_canvas {
-                (0.0, 0.0)
-            } else {
-                (page_world.min_x, page_world.min_y)
-            };
-            let wx = origin_x + img.rect.min_x;
-            let wy = origin_y + img.rect.min_y;
-            let (sx, sy) = controller.viewport.world_to_screen(wx, wy);
-            let scale = controller.viewport.scale_px_per_pt();
-            let pos_dp = egui::pos2(sx / density, sy / density) + pane_offset_dp;
-            let size_dp = egui::vec2(
-                (img.rect.width() * scale / density).max(1.0),
-                (img.rect.height() * scale / density).max(1.0),
-            );
-            let area_rect = egui::Rect::from_min_size(pos_dp, size_dp);
-            if !pane_clip_dp.intersects(area_rect) {
-                continue;
-            }
-            let mut edited = img.clone();
-            let in_crop = ui_state.crop_mode_image_id == Some(img.id.0);
-
-            egui::Area::new(egui::Id::unique(("img", pane_tag, img.id.0)))
-                .fixed_pos(pos_dp)
-                .constrain(false)
-                .order(egui::Order::Background)
-                .show(ctx, |ui| {
-                    ui.set_clip_rect(pane_clip_dp);
-                    let border_col = if in_crop {
-                        egui::Color32::from_rgb(230, 138, 24)
-                    } else {
-                        egui::Color32::from_rgb(35, 120, 245)
-                    };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(size_dp, egui::Sense::click_and_drag());
-                    ui.painter().rect_stroke(
-                        rect,
-                        egui::CornerRadius::ZERO,
-                        egui::Stroke::new(2.0, border_col),
-                        egui::StrokeKind::Outside,
-                    );
-                    if resp.dragged() {
-                        let d = resp.drag_delta() * density / scale;
-                        edited.rect.min_x += d.x;
-                        edited.rect.max_x += d.x;
-                        edited.rect.min_y += d.y;
-                        edited.rect.max_y += d.y;
-                    }
-                });
-
-            {
-                let img_screen_rect = egui::Rect::from_min_size(pos_dp, size_dp);
-                let handle_col = if in_crop {
-                    egui::Color32::from_rgb(230, 138, 24)
-                } else {
-                    egui::Color32::from_rgb(35, 120, 245)
-                };
-
-                // Top-right corner inside the image: Lock aspect + Crop icon + Delete X button
-                egui::Area::new(egui::Id::unique(("img_actions", pane_tag, img.id.0)))
-                    .fixed_pos(egui::pos2(
-                        (img_screen_rect.max.x - 130.0).max(img_screen_rect.min.x + 4.0),
-                        img_screen_rect.min.y + 6.0,
-                    ))
-                    .constrain(false)
-                    .order(egui::Order::Middle)
-                    .show(ctx, |ui| {
-                        ui.set_clip_rect(pane_clip_dp);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let lock_btn = egui::Button::new(
-                                egui::RichText::new(if ui_state.image_aspect_locked {
-                                    "Lock"
-                                } else {
-                                    "Free"
-                                })
-                                .size(11.0)
-                                .color(egui::Color32::WHITE),
-                            )
-                            .fill(if ui_state.image_aspect_locked {
-                                egui::Color32::from_rgb(35, 120, 245)
-                            } else {
-                                egui::Color32::from_rgba_unmultiplied(24, 28, 36, 200)
-                            })
-                            .corner_radius(egui::CornerRadius::same(6));
-                            if ui.add(lock_btn).clicked() {
-                                ui_state.image_aspect_locked = !ui_state.image_aspect_locked;
-                            }
-                            let crop_btn = egui::Button::new(
-                                egui::RichText::new(if in_crop { "Done" } else { "Crop" })
-                                    .size(11.0)
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .fill(if in_crop {
-                                egui::Color32::from_rgb(230, 138, 24)
-                            } else {
-                                egui::Color32::from_rgba_unmultiplied(24, 28, 36, 200)
-                            })
-                            .corner_radius(egui::CornerRadius::same(6));
-                            if ui.add(crop_btn).clicked() {
-                                if in_crop {
-                                    ui_state.crop_mode_image_id = None;
-                                } else {
-                                    ui_state.crop_mode_image_id = Some(img.id.0);
-                                }
-                            }
-                            let del_btn = egui::Button::new(
-                                egui::RichText::new("X")
-                                    .size(11.0)
-                                    .color(egui::Color32::WHITE),
-                            )
-                            .fill(egui::Color32::from_rgba_unmultiplied(200, 48, 48, 210))
-                            .corner_radius(egui::CornerRadius::same(6));
-                            if ui.add(del_btn).clicked() {
-                                pending_delete_image = Some((page_idx, idx));
-                                ui_state.crop_mode_image_id = None;
-                            }
-                        });
-                    });
-
-                // 8 resize / crop handles on the 4 corners and 4 edge midpoints
-                let cx = img_screen_rect.center().x;
-                let cy = img_screen_rect.center().y;
-                let handles: [(usize, egui::Pos2, f32, f32, f32, f32); 8] = [
-                    // (id, pos, min_x_mul, min_y_mul, max_x_mul, max_y_mul)
-                    (0, img_screen_rect.left_top(), 1.0, 1.0, 0.0, 0.0),
-                    (1, egui::pos2(cx, img_screen_rect.min.y), 0.0, 1.0, 0.0, 0.0),
-                    (2, img_screen_rect.right_top(), 0.0, 1.0, 1.0, 0.0),
-                    (3, egui::pos2(img_screen_rect.max.x, cy), 0.0, 0.0, 1.0, 0.0),
-                    (4, img_screen_rect.right_bottom(), 0.0, 0.0, 1.0, 1.0),
-                    (5, egui::pos2(cx, img_screen_rect.max.y), 0.0, 0.0, 0.0, 1.0),
-                    (6, img_screen_rect.left_bottom(), 1.0, 0.0, 0.0, 1.0),
-                    (7, egui::pos2(img_screen_rect.min.x, cy), 1.0, 0.0, 0.0, 0.0),
-                ];
-
-                for (hid, hpos, lx_m, ty_m, rx_m, by_m) in handles {
-                    let hit_size = 24.0_f32;
-                    egui::Area::new(egui::Id::unique(("img_h", pane_tag, img.id.0, hid)))
-                        .fixed_pos(hpos - egui::vec2(hit_size * 0.5, hit_size * 0.5))
-                        .constrain(false)
-                        .order(egui::Order::Middle)
-                        .show(ctx, |ui| {
-                            ui.set_clip_rect(pane_clip_dp);
-                            let (hr, hresp) = ui.allocate_exact_size(
-                                egui::vec2(hit_size, hit_size),
-                                egui::Sense::drag(),
-                            );
-                            let hp = ui.painter();
-                            hp.circle_filled(hr.center(), 6.0, handle_col);
-                            hp.circle_stroke(
-                                hr.center(),
-                                6.0,
-                                egui::Stroke::new(1.5, egui::Color32::WHITE),
-                            );
-                            if hresp.dragged() {
-                                let d = hresp.drag_delta() * density / scale;
-                                if in_crop {
-                                    let w = img.rect.width().max(24.0);
-                                    let h = img.rect.height().max(24.0);
-                                    let uv_w = (edited.crop.max_x - edited.crop.min_x).max(0.08);
-                                    let uv_h = (edited.crop.max_y - edited.crop.min_y).max(0.08);
-                                    let du = (d.x / w) * uv_w;
-                                    let dv = (d.y / h) * uv_h;
-                                    let min_u = (edited.crop.min_x + du * lx_m)
-                                        .clamp(0.0, edited.crop.max_x - 0.08);
-                                    let max_u = (edited.crop.max_x + du * rx_m)
-                                        .clamp(min_u + 0.08, 1.0);
-                                    let min_v = (edited.crop.min_y + dv * ty_m)
-                                        .clamp(0.0, edited.crop.max_y - 0.08);
-                                    let max_v = (edited.crop.max_y + dv * by_m)
-                                        .clamp(min_v + 0.08, 1.0);
-                                    let old_min_u = edited.crop.min_x;
-                                    let old_max_u = edited.crop.max_x;
-                                    let old_min_v = edited.crop.min_y;
-                                    let old_max_v = edited.crop.max_y;
-                                    edited.crop.min_x = min_u;
-                                    edited.crop.max_x = max_u;
-                                    edited.crop.min_y = min_v;
-                                    edited.crop.max_y = max_v;
-                                    let pt_per_u = w / uv_w;
-                                    let pt_per_v = h / uv_h;
-                                    edited.rect.min_x += (min_u - old_min_u) * pt_per_u;
-                                    edited.rect.max_x += (max_u - old_max_u) * pt_per_u;
-                                    edited.rect.min_y += (min_v - old_min_v) * pt_per_v;
-                                    edited.rect.max_y += (max_v - old_max_v) * pt_per_v;
-                                } else if ui_state.image_aspect_locked {
-                                    let aspect = (img.rect.width() / img.rect.height().max(1.0))
-                                        .clamp(0.05, 20.0);
-                                    let has_x = lx_m > 0.0 || rx_m > 0.0;
-                                    let has_y = ty_m > 0.0 || by_m > 0.0;
-                                    if has_x && has_y {
-                                        let dw = if rx_m > 0.0 { d.x } else { -d.x };
-                                        let dh = if by_m > 0.0 { d.y } else { -d.y };
-                                        let target_w = if dw.abs() >= dh.abs() * aspect {
-                                            (edited.rect.width() + dw).max(36.0)
-                                        } else {
-                                            ((edited.rect.height() + dh).max(28.0)) * aspect
-                                        };
-                                        let target_h = (target_w / aspect).max(28.0);
-                                        if lx_m > 0.0 {
-                                            edited.rect.min_x = edited.rect.max_x - target_w;
-                                        } else {
-                                            edited.rect.max_x = edited.rect.min_x + target_w;
-                                        }
-                                        if ty_m > 0.0 {
-                                            edited.rect.min_y = edited.rect.max_y - target_h;
-                                        } else {
-                                            edited.rect.max_y = edited.rect.min_y + target_h;
-                                        }
-                                    } else if has_x {
-                                        let dw = if rx_m > 0.0 { d.x } else { -d.x };
-                                        let target_w = (edited.rect.width() + dw).max(36.0);
-                                        let target_h = (target_w / aspect).max(28.0);
-                                        let mid_y = 0.5 * (edited.rect.min_y + edited.rect.max_y);
-                                        if lx_m > 0.0 {
-                                            edited.rect.min_x = edited.rect.max_x - target_w;
-                                        } else {
-                                            edited.rect.max_x = edited.rect.min_x + target_w;
-                                        }
-                                        edited.rect.min_y = mid_y - target_h * 0.5;
-                                        edited.rect.max_y = mid_y + target_h * 0.5;
-                                    } else {
-                                        let dh = if by_m > 0.0 { d.y } else { -d.y };
-                                        let target_h = (edited.rect.height() + dh).max(28.0);
-                                        let target_w = (target_h * aspect).max(36.0);
-                                        let mid_x = 0.5 * (edited.rect.min_x + edited.rect.max_x);
-                                        if ty_m > 0.0 {
-                                            edited.rect.min_y = edited.rect.max_y - target_h;
-                                        } else {
-                                            edited.rect.max_y = edited.rect.min_y + target_h;
-                                        }
-                                        edited.rect.min_x = mid_x - target_w * 0.5;
-                                        edited.rect.max_x = mid_x + target_w * 0.5;
-                                    }
-                                } else {
-                                    let new_min_x = (edited.rect.min_x + d.x * lx_m)
-                                        .min(edited.rect.max_x - 36.0);
-                                    let new_max_x = (edited.rect.max_x + d.x * rx_m)
-                                        .max(new_min_x + 36.0);
-                                    let new_min_y = (edited.rect.min_y + d.y * ty_m)
-                                        .min(edited.rect.max_y - 28.0);
-                                    let new_max_y = (edited.rect.max_y + d.y * by_m)
-                                        .max(new_min_y + 28.0);
-                                    edited.rect.min_x = new_min_x;
-                                    edited.rect.max_x = new_max_x;
-                                    edited.rect.min_y = new_min_y;
-                                    edited.rect.max_y = new_max_y;
-                                }
-                            }
-                        });
-                }
-            }
-
-            if &edited != img {
-                pending_image_updates.push((page_idx, img.clone(), edited));
-            }
-        }
-
-        // Compute page clip rect so page elements stay clipped to the page and below toolbars.
-        let (psx0, psy0) = controller
-            .viewport
-            .world_to_screen(page_world.min_x, page_world.min_y);
-        let (psx1, psy1) = controller
-            .viewport
-            .world_to_screen(page_world.max_x, page_world.max_y);
-        let page_clip_dp = if controller.document.infinite_canvas {
-            pane_clip_dp
-        } else {
-            pane_clip_dp.intersect(egui::Rect::from_min_max(
-                egui::pos2(psx0 / density, psy0 / density) + pane_offset_dp,
-                egui::pos2(psx1 / density, psy1 / density) + pane_offset_dp,
-            ))
-        };
-        if controller.selected_text_box.is_none() {
-            ui_state.last_auto_focused_text_id = None;
-        }
-
-        // 2. Sticky Notes (may be placed outside the page and drawn on directly).
-        // Unselected sticky notes draw static zoom-locked text on the background layer
-        // (background card is rendered in wgpu beneath all ink strokes) so stylus touches
-        // pass straight through to ink and text never shifts while zooming.
-        for (idx, sticky) in page.sticky_notes.iter().enumerate() {
-            let wx = page_world.min_x + sticky.rect.min_x;
-            let wy = page_world.min_y + sticky.rect.min_y;
-            let (sx, sy) = controller.viewport.world_to_screen(wx, wy);
-            let scale = controller.viewport.scale_px_per_pt();
-            let z = scale / density;
-            let pos_dp = egui::pos2(sx / density, sy / density) + pane_offset_dp;
-            let size_dp = egui::vec2(
-                (sticky.rect.width() * z).max(1.0),
-                (sticky.rect.height() * z).max(1.0),
-            );
-            let sticky_rect_dp = egui::Rect::from_min_size(pos_dp, size_dp);
-            if !pane_clip_dp.intersects(sticky_rect_dp) {
-                continue;
-            }
-            let is_sel = controller.selected_sticky == Some((page_idx, sticky.id));
-            let pad_dp = 8.0 * z;
-            let top_pad_dp = 22.0 * z;
-            let font_size = (12.0 * z).max(1.0);
-            let text_col = egui::Color32::from_rgb(35, 38, 44);
-
-            if !is_sel {
-                let bg_painter = ctx
-                    .layer_painter(egui::LayerId::background())
-                    .with_clip_rect(pane_clip_dp.intersect(sticky_rect_dp));
-                if !sticky.text.is_empty() {
-                    let text_pos = egui::pos2(pos_dp.x + pad_dp, pos_dp.y + top_pad_dp);
-                    let wrap_w = (size_dp.x - pad_dp * 2.0).max(1.0);
-                    let galley = bg_painter.layout(
-                        sticky.text.clone(),
-                        egui::FontId::proportional(font_size),
-                        text_col,
-                        wrap_w,
-                    );
-                    bg_painter.galley(text_pos, galley, text_col);
-                }
-                continue;
-            }
-
-            let mut edited = sticky.clone();
-            egui::Area::new(egui::Id::unique(("sticky", pane_tag, sticky.id.0)))
-                .fixed_pos(pos_dp)
-                .constrain(false)
-                .order(egui::Order::Background)
-                .show(ctx, |ui| {
-                    ui.set_clip_rect(pane_clip_dp);
-                    let (area_rect, _) = ui.allocate_exact_size(size_dp, egui::Sense::hover());
-                    let p = ui.painter();
-                    // Background card is already rendered in wgpu beneath all ink strokes, so
-                    // draw only the selection outline here so drawn lines stay visible while dragging.
-                    p.rect_stroke(
-                        area_rect,
-                        egui::CornerRadius::same((6.0 * z).clamp(0.0, 24.0) as u8),
-                        egui::Stroke::new(2.0, egui::Color32::from_rgb(35, 120, 245)),
-                        egui::StrokeKind::Inside,
-                    );
-
-                    // Top controls inside the selected sticky note — entire top strip is draggable
-                    let bar_rect = egui::Rect::from_min_size(
-                        area_rect.min,
-                        egui::vec2(size_dp.x.max(1.0), top_pad_dp.max(22.0)),
-                    );
-                    let drag_bar_resp = ui.interact(
-                        bar_rect,
-                        egui::Id::unique(("sticky_drag_bar", pane_tag, sticky.id.0)),
-                        egui::Sense::drag(),
-                    );
-                    if drag_bar_resp.dragged() {
-                        let d = drag_bar_resp.drag_delta() * density / scale;
-                        edited.rect.min_x += d.x;
-                        edited.rect.max_x += d.x;
-                        edited.rect.min_y += d.y;
-                        edited.rect.max_y += d.y;
-                    }
-                    let btn_rect = egui::Rect::from_min_size(
-                        area_rect.min + egui::vec2(pad_dp, 2.0 * z),
-                        egui::vec2((size_dp.x - pad_dp * 2.0).max(1.0), top_pad_dp.max(20.0)),
-                    );
-                    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
-                    bar_ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Move")
-                                .strong()
-                                .size(11.0)
-                                .color(egui::Color32::DARK_GRAY),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
-                                pending_delete_sticky = Some((page_idx, idx));
-                            }
-                            if ui.small_button(edited.ruling.label()).clicked() {
-                                edited.ruling = match edited.ruling {
-                                    StickyRuling::Blank => StickyRuling::Lined,
-                                    StickyRuling::Lined => StickyRuling::Grid,
-                                    StickyRuling::Grid => StickyRuling::Blank,
-                                };
-                            }
-                        });
-                    });
-
-                    // Editable text placed at the exact same zoom-locked origin as unselected text
-                    let text_rect = egui::Rect::from_min_max(
-                        egui::pos2(area_rect.min.x + pad_dp, area_rect.min.y + top_pad_dp),
-                        egui::pos2(
-                            (area_rect.max.x - pad_dp).max(area_rect.min.x + pad_dp + 1.0),
-                            (area_rect.max.y - pad_dp).max(area_rect.min.y + top_pad_dp + 1.0),
-                        ),
-                    );
-                    let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
-                    text_ui.add(
-                        egui::TextEdit::multiline(&mut edited.text)
-                            .font(egui::FontId::proportional(font_size))
-                            .frame(egui::Frame::NONE)
-                            .text_color(text_col)
-                            .desired_width(text_rect.width()),
-                    );
-                });
-
-            if &edited != sticky {
-                pending_sticky_updates.push((page_idx, sticky.clone(), edited));
-            }
-        }
-
-        // 3. Rich Text Boxes
-        for (idx, tb) in page.text_boxes.iter().enumerate() {
-            let wx = page_world.min_x + tb.rect.min_x;
-            let wy = page_world.min_y + tb.rect.min_y;
-            let (sx, sy) = controller.viewport.world_to_screen(wx, wy);
-            let scale = controller.viewport.scale_px_per_pt();
-            let pos_dp = egui::pos2(sx / density, sy / density) + pane_offset_dp;
-            let size_dp = egui::vec2(
-                (tb.rect.width() * scale / density).max(1.0),
-                (tb.rect.height() * scale / density).max(1.0),
-            );
-            if !page_clip_dp.intersects(egui::Rect::from_min_size(pos_dp, size_dp)) {
-                continue;
-            }
-            let mut edited = tb.clone();
-            let is_sel = controller.selected_text_box == Some((page_idx, tb.id));
-
-            egui::Area::new(egui::Id::unique(("tb", pane_tag, tb.id.0)))
-                .fixed_pos(pos_dp)
-                .constrain(false)
-                .order(egui::Order::Background)
-                .show(ctx, |ui| {
-                    ui.set_clip_rect(page_clip_dp);
-                    egui::Frame::NONE
-                        .fill(if is_sel {
-                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 195)
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .stroke(if is_sel {
-                            egui::Stroke::new(1.5, egui::Color32::from_rgb(40, 118, 244))
-                        } else {
-                            egui::Stroke::NONE
-                        })
-                        .corner_radius(egui::CornerRadius::same(6))
-                        .inner_margin(egui::Margin::same(4))
-                        .show(ui, |ui| {
-                            ui.set_max_size(size_dp);
-                            if is_sel {
-                                let (bar_rect, drag_bar_resp) = ui.allocate_exact_size(
-                                    egui::vec2((size_dp.x - 8.0).max(1.0), 22.0),
-                                    egui::Sense::drag(),
-                                );
-                                if drag_bar_resp.dragged() {
-                                    let d = drag_bar_resp.drag_delta() * density / scale;
-                                    edited.rect.min_x += d.x;
-                                    edited.rect.max_x += d.x;
-                                    edited.rect.min_y += d.y;
-                                    edited.rect.max_y += d.y;
-                                }
-                                let mut bar_ui =
-                                    ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
-                                bar_ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new("Move")
-                                            .size(11.0)
-                                            .color(egui::Color32::from_gray(80)),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("×").clicked() {
-                                                pending_delete_text = Some((page_idx, idx));
-                                            }
-                                        },
-                                    );
-                                });
-                            }
-
-                            if edited.list_style == ListStyle::Checklist && !is_sel {
-                                let lines: Vec<String> =
-                                    edited.text.split('\n').map(|s| s.to_string()).collect();
-                                edited.sync_checklist_len();
-                                for (li, line) in lines.iter().enumerate() {
-                                    let mut checked =
-                                        *edited.checklist_states.get(li).unwrap_or(&false);
-                                    if ui.checkbox(&mut checked, line).changed() {
-                                        edited.toggle_checklist_line(li);
-                                    }
-                                }
-                            } else {
-                                let family = match edited.font_family {
-                                    FontFamily::Sans | FontFamily::Serif => {
-                                        egui::FontFamily::Proportional
-                                    }
-                                    FontFamily::Mono => egui::FontFamily::Monospace,
-                                };
-                                let font = egui::FontId::new(
-                                    (edited.font_size_pt * scale / density).clamp(4.0, 128.0),
-                                    family,
-                                );
-                                let resp = ui.add(
-                                    egui::TextEdit::multiline(&mut edited.text)
-                                        .font(font)
-                                        .frame(egui::Frame::NONE)
-                                        .text_color(to_color32(edited.color))
-                                        .desired_width((size_dp.x - 8.0).max(1.0)),
-                                );
-                                if is_sel && ui_state.last_auto_focused_text_id != Some(tb.id.0) {
-                                    resp.request_focus();
-                                    ui_state.last_auto_focused_text_id = Some(tb.id.0);
-                                }
-                                if resp.clicked() || resp.gained_focus() {
-                                    controller.selected_text_box = Some((page_idx, tb.id));
-                                }
-                                if edited.list_style == ListStyle::Checklist {
-                                    edited.sync_checklist_len();
-                                }
-                            }
-                        });
-                });
-
-            if &edited != tb {
-                pending_text_updates.push((page_idx, tb.clone(), edited));
-            }
-        }
-    }
-
-    for (page_idx, before, after) in pending_text_updates {
-        controller.undo_stack.execute(
-            EditCommand::UpdateTextBox {
-                page_idx,
-                before,
-                after,
-            },
-            &mut controller.document,
-        );
-    }
-    for (page_idx, before, after) in pending_sticky_updates {
-        let dx = after.rect.min_x - before.rect.min_x;
-        let dy = after.rect.min_y - before.rect.min_y;
-        let sid = after.id;
-        controller.undo_stack.execute(
-            EditCommand::UpdateStickyNote {
-                page_idx,
-                before,
-                after,
-            },
-            &mut controller.document,
-        );
-        if dx.abs() > 1e-4 || dy.abs() > 1e-4 {
-            if let Some(page) = controller.document.pages.get_mut(page_idx) {
-                for stroke in &mut page.strokes {
-                    if stroke.sticky_id == Some(sid) {
-                        for pt in &mut stroke.points {
-                            pt.x += dx;
-                            pt.y += dy;
-                        }
-                        stroke.recompute_bounds();
-                    }
-                }
-            }
-        }
-        controller.dirty_strokes = true;
-    }
-    for (page_idx, before, after) in pending_image_updates {
-        controller.undo_stack.execute(
-            EditCommand::UpdateImage {
-                page_idx,
-                before,
-                after,
-            },
-            &mut controller.document,
-        );
-    }
-    if let Some((page_idx, idx)) = pending_delete_text {
-        if let Some(page) = controller.document.pages.get(page_idx) {
-            if let Some(item) = page.text_boxes.get(idx).cloned() {
-                controller.undo_stack.execute(
-                    EditCommand::DeleteElements {
-                        page_idx,
-                        strokes: vec![],
-                        text_boxes: vec![(idx, item)],
-                        images: vec![],
-                        sticky_notes: vec![],
-                    },
-                    &mut controller.document,
-                );
-                controller.dirty_strokes = true;
-            }
-        }
-    }
-    if let Some((page_idx, idx)) = pending_delete_sticky {
-        if let Some(page) = controller.document.pages.get(page_idx) {
-            if let Some(item) = page.sticky_notes.get(idx).cloned() {
-                let attached_strokes: Vec<(usize, core_model::Stroke)> = page
-                    .strokes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.sticky_id == Some(item.id))
-                    .map(|(si, s)| (si, s.clone()))
-                    .collect();
-                controller.undo_stack.execute(
-                    EditCommand::DeleteElements {
-                        page_idx,
-                        strokes: attached_strokes,
-                        text_boxes: vec![],
-                        images: vec![],
-                        sticky_notes: vec![(idx, item)],
-                    },
-                    &mut controller.document,
-                );
-                controller.dirty_strokes = true;
-            }
-        }
-    }
-    if let Some((page_idx, idx)) = pending_delete_image {
-        if let Some(page) = controller.document.pages.get(page_idx) {
-            if let Some(item) = page.images.get(idx).cloned() {
-                controller.undo_stack.execute(
-                    EditCommand::DeleteElements {
-                        page_idx,
-                        strokes: vec![],
-                        text_boxes: vec![],
-                        images: vec![(idx, item)],
-                        sticky_notes: vec![],
-                    },
-                    &mut controller.document,
-                );
-                controller.dirty_strokes = true;
-            }
-        }
-    }
-
-    if controller.document.obsidian_canvas {
-        render_obsidian_canvas_overlay(ctx, controller, pane_rect_px, pane_tag, ui_state);
-    }
-}
-
-/// Evaluates a cubic Bezier point at `t` in `0.0..=1.0`.
-#[inline]
-fn cubic_bezier_pt(
-    p0: egui::Pos2,
-    p1: egui::Pos2,
-    p2: egui::Pos2,
-    p3: egui::Pos2,
-    t: f32,
-) -> egui::Pos2 {
-    let u = 1.0 - t;
-    let tt = t * t;
-    let uu = u * u;
-    let uuu = uu * u;
-    let ttt = tt * t;
-    egui::pos2(
-        uuu * p0.x + 3.0 * uu * t * p1.x + 3.0 * u * tt * p2.x + ttt * p3.x,
-        uuu * p0.y + 3.0 * uu * t * p1.y + 3.0 * u * tt * p2.y + ttt * p3.y,
-    )
-}
-
-fn draw_canvas_bezier_edge(
-    painter: &egui::Painter,
-    p0: egui::Pos2,
-    n0: (f32, f32),
-    p3: egui::Pos2,
-    n3: (f32, f32),
-    z: f32,
-    color: egui::Color32,
-    width: f32,
-    arrow_end: bool,
-) -> egui::Pos2 {
-    let dist = p0.distance(p3);
-    let ctrl_dist = (dist * 0.42).clamp(32.0 * z, 180.0 * z);
-    let p1 = egui::pos2(p0.x + n0.0 * ctrl_dist, p0.y + n0.1 * ctrl_dist);
-    let p2 = egui::pos2(p3.x + n3.0 * ctrl_dist, p3.y + n3.1 * ctrl_dist);
-    let steps = 20usize;
-    let mut pts = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        pts.push(cubic_bezier_pt(p0, p1, p2, p3, i as f32 / steps as f32));
-    }
-    painter.add(egui::Shape::line(pts, egui::Stroke::new(width, color)));
-    if arrow_end {
-        let dir = egui::vec2(-n3.0, -n3.1);
-        let len = dir.length().max(1e-4);
-        let ux = dir.x / len;
-        let uy = dir.y / len;
-        let px = -uy;
-        let py = ux;
-        let head_len = (10.0 * z).clamp(7.0, 18.0);
-        let head_w = (5.5 * z).clamp(4.0, 10.0);
-        let tip = p3;
-        let left = egui::pos2(
-            tip.x - ux * head_len + px * head_w,
-            tip.y - uy * head_len + py * head_w,
-        );
-        let right = egui::pos2(
-            tip.x - ux * head_len - px * head_w,
-            tip.y - uy * head_len - py * head_w,
-        );
-        painter.add(egui::Shape::convex_polygon(
-            vec![tip, left, right],
-            color,
-            egui::Stroke::NONE,
-        ));
-    }
-    cubic_bezier_pt(p0, p1, p2, p3, 0.5)
-}
-
-fn render_obsidian_canvas_overlay(
-    ctx: &egui::Context,
-    controller: &mut CanvasController,
-    pane_rect_px: Rect,
-    pane_tag: &str,
-    ui_state: &mut UiState,
-) {
-    let density = controller.viewport.density.max(0.5);
-    let scale = controller.viewport.scale_px_per_pt();
-    let z = scale / density;
-    let pane_offset_dp = egui::vec2(pane_rect_px.min_x / density, pane_rect_px.min_y / density);
-    let pane_clip_dp = egui::Rect::from_min_size(
-        egui::pos2(pane_offset_dp.x, pane_offset_dp.y),
-        egui::vec2(pane_rect_px.width() / density, pane_rect_px.height() / density),
-    );
-    let world_to_dp = |wx: f32, wy: f32| -> egui::Pos2 {
-        let (sx, sy) = controller.viewport.world_to_screen(wx, wy);
-        egui::pos2(sx / density, sy / density) + pane_offset_dp
-    };
-    let dp_to_world = |p: egui::Pos2| -> (f32, f32) {
-        let sx = (p.x - pane_offset_dp.x) * density;
-        let sy = (p.y - pane_offset_dp.y) * density;
-        controller.viewport.screen_to_world(sx, sy)
-    };
-    let dark = controller.document.effective_background(0) == PaperBackground::Dark
-        || ui_state.dark_mode;
-    let is_laser = controller.effective_tool() == ActiveTool::Laser;
-    let card_surface = if dark {
-        egui::Color32::from_rgba_unmultiplied(34, 38, 46, 240)
-    } else {
-        egui::Color32::from_rgba_unmultiplied(252, 252, 254, 246)
-    };
-    let text_primary = if dark {
-        egui::Color32::from_rgb(236, 240, 246)
-    } else {
-        egui::Color32::from_rgb(28, 32, 40)
-    };
-    let text_muted = if dark {
-        egui::Color32::from_rgb(156, 166, 184)
-    } else {
-        egui::Color32::from_rgb(100, 110, 126)
-    };
-
-    // Pass A: Render connecting Bezier edges on the background painter
-    let bg_painter = ctx
-        .layer_painter(egui::LayerId::background())
-        .with_clip_rect(pane_clip_dp);
-    let edges_snapshot = controller.document.canvas_board.edges.clone();
-    let nodes_snapshot = controller.document.canvas_board.nodes.clone();
-    let mut edge_midpoints = Vec::with_capacity(edges_snapshot.len());
-    for edge in &edges_snapshot {
-        let (Some(from_n), Some(to_n)) = (
-            nodes_snapshot.iter().find(|n| n.id == edge.from_node),
-            nodes_snapshot.iter().find(|n| n.id == edge.to_node),
-        ) else {
-            continue;
-        };
-        let (x0, y0) = edge.from_side.anchor_point(from_n.rect);
-        let (x1, y1) = edge.to_side.anchor_point(to_n.rect);
-        let p0 = world_to_dp(x0, y0);
-        let p3 = world_to_dp(x1, y1);
-        let is_sel = controller.selected_canvas_edge == Some(edge.id);
-        let col = if is_sel {
-            egui::Color32::from_rgb(52, 148, 252)
-        } else {
-            to_color32(edge.color.accent_color())
-        };
-        let width = if is_sel {
-            (3.2 * z).clamp(2.0, 6.0)
-        } else {
-            (2.0 * z).clamp(1.2, 4.0)
-        };
-        let mid = draw_canvas_bezier_edge(
-            &bg_painter,
-            p0,
-            edge.from_side.outward_normal(),
-            p3,
-            edge.to_side.outward_normal(),
-            z,
-            col,
-            width,
-            edge.arrow_end,
-        );
-        edge_midpoints.push((edge.clone(), mid, is_sel));
-    }
-
-    // Interactive midpoint badges for selecting/labeling edges
-    for (edge, mid, is_sel) in edge_midpoints {
-        if !pane_clip_dp.contains(mid) {
-            continue;
-        }
-        let lbl_text = if edge.label.is_empty() {
-            if is_sel { "Edge".to_string() } else { "·".to_string() }
-        } else {
-            edge.label.clone()
-        };
-        egui::Area::new(egui::Id::unique(("cedge", pane_tag, edge.id.0)))
-            .interactable(!is_laser)
-            .fixed_pos(mid - egui::vec2(14.0, 10.0))
-            .constrain(false)
-            .order(egui::Order::Background)
-            .show(ctx, |ui| {
-                ui.set_clip_rect(pane_clip_dp);
-                let btn = egui::Button::new(
-                    egui::RichText::new(lbl_text)
-                        .size(10.5)
-                        .color(if is_sel {
-                            egui::Color32::WHITE
-                        } else {
-                            text_primary
-                        }),
-                )
-                .fill(if is_sel {
-                    egui::Color32::from_rgb(38, 128, 248)
-                } else if dark {
-                    egui::Color32::from_rgba_unmultiplied(36, 42, 52, 210)
-                } else {
-                    egui::Color32::from_rgba_unmultiplied(245, 247, 250, 220)
-                })
-                .corner_radius(egui::CornerRadius::same(8))
-                .min_size(egui::vec2(18.0, 16.0));
-                if ui.add(btn).clicked() {
-                    controller.selected_canvas_edge = Some(edge.id);
-                    controller.selected_canvas_node = None;
-                }
-            });
-    }
-
-    // Live preview curve while dragging from a connection port
-    let pointer_pos = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
-    let any_down = ctx.input(|i| i.pointer.any_down());
-    if let Some((src_id, src_side)) = ui_state.canvas_connecting_from {
-        if let Some(src_node) = nodes_snapshot.iter().find(|n| n.id == src_id) {
-            let (sx0, sy0) = src_side.anchor_point(src_node.rect);
-            let p0 = world_to_dp(sx0, sy0);
-            if let Some(cur) = pointer_pos {
-                let p3_w = dp_to_world(cur);
-                let n3 = (
-                    (sx0 - p3_w.0).signum() * 0.5,
-                    (sy0 - p3_w.1).signum() * 0.5,
-                );
-                draw_canvas_bezier_edge(
-                    &bg_painter,
-                    p0,
-                    src_side.outward_normal(),
-                    cur,
-                    n3,
-                    z,
-                    egui::Color32::from_rgb(56, 162, 255),
-                    2.5,
-                    true,
-                );
-            }
-        }
-        if !any_down {
-            if let Some(release_pos) = pointer_pos {
-                let (wx, wy) = dp_to_world(release_pos);
-                let target_opt = nodes_snapshot.iter().rev().find(|n| {
-                    if n.id == src_id || n.is_group() {
-                        return false;
-                    }
-                    let tl = world_to_dp(n.rect.min_x, n.rect.min_y);
-                    let br = world_to_dp(n.rect.max_x, n.rect.max_y);
-                    egui::Rect::from_min_max(tl, br)
-                        .expand(18.0)
-                        .contains(release_pos)
-                });
-                if let Some(target) = target_opt {
-                    let to_side = CanvasBoard::nearest_side(target.rect, wx, wy);
-                    let before = controller.document.canvas_board.clone();
-                    let mut after = before.clone();
-                    let eid = controller.id_gen.next_canvas_edge_id();
-                    after.edges.push(CanvasEdge {
-                        id: eid,
-                        from_node: src_id,
-                        from_side: src_side,
-                        to_node: target.id,
-                        to_side,
-                        label: String::new(),
-                        color: CanvasColor::Cyan,
-                        arrow_end: true,
-                    });
-                    controller
-                        .undo_stack
-                        .execute(EditCommand::UpdateCanvas { before, after }, &mut controller.document);
-                    controller.selected_canvas_edge = Some(eid);
-                    controller.selected_canvas_node = None;
-                    controller.dirty_strokes = true;
-                }
-            }
-            ui_state.canvas_connecting_from = None;
-        }
-    }
-
-    // Track mutations to commit once per interaction
-    let mut commit_board: Option<(CanvasBoard, CanvasBoard)> = None;
-    let mut open_linked_note: Option<(NoteId, NoteId)> = None;
-    let mut delete_node_id: Option<CanvasNodeId> = None;
-
-    // Pass B (Groups first) then Pass C (Cards & NoteLinks)
-    let ordered_indices: Vec<usize> = nodes_snapshot
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.is_group())
-        .map(|(i, _)| i)
-        .chain(
-            nodes_snapshot
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| !n.is_group())
-                .map(|(i, _)| i),
-        )
-        .collect();
-
-    for n_idx in ordered_indices {
-        let node = nodes_snapshot[n_idx].clone();
-        let tl = world_to_dp(node.rect.min_x, node.rect.min_y);
-        let size_dp = egui::vec2(
-            (node.rect.width() * z).max(16.0),
-            (node.rect.height() * z).max(16.0),
-        );
-        let node_rect_dp = egui::Rect::from_min_size(tl, size_dp);
-        if !pane_clip_dp.intersects(node_rect_dp.expand(24.0)) {
-            continue;
-        }
-        let is_sel = controller.selected_canvas_node == Some(node.id);
-        let accent = to_color32(node.color.accent_color());
-        let corner = egui::CornerRadius::same((8.0 * z).clamp(2.0, 14.0) as u8);
-
-        if node.is_group() {
-            let group_label = match &node.kind {
-                CanvasNodeKind::Group { label } => label.clone(),
-                _ => String::new(),
-            };
-            let fill = egui::Color32::from_rgba_unmultiplied(
-                accent.r(),
-                accent.g(),
-                accent.b(),
-                if is_sel { 44 } else { 26 },
-            );
-            egui::Area::new(egui::Id::unique(("cgroup", pane_tag, node.id.0)))
-                .interactable(!is_laser)
-                .fixed_pos(tl)
-                .constrain(false)
-                .order(egui::Order::Background)
-                .show(ctx, |ui| {
-                    ui.set_clip_rect(pane_clip_dp);
-                    let (area_rect, _) = ui.allocate_exact_size(size_dp, egui::Sense::hover());
-                    let p = ui.painter();
-                    p.rect_filled(area_rect, corner, fill);
-                    p.rect_stroke(
-                        area_rect,
-                        corner,
-                        egui::Stroke::new(if is_sel { 2.4 } else { 1.4 }, accent),
-                        egui::StrokeKind::Inside,
-                    );
-                    let header_h = (26.0 * z).max(4.0);
-                    let bar_rect = egui::Rect::from_min_size(
-                        area_rect.min,
-                        egui::vec2(area_rect.width(), header_h),
-                    );
-                    let drag_resp = ui.interact(
-                        bar_rect,
-                        egui::Id::unique(("cgroup_drag", pane_tag, node.id.0)),
-                        if is_laser {
-                            egui::Sense::hover()
-                        } else {
-                            egui::Sense::drag()
-                        },
-                    );
-                    if drag_resp.is_pointer_button_down_on() {
-                        controller.selected_canvas_node = Some(node.id);
-                        controller.selected_canvas_edge = None;
-                    }
-                    if drag_resp.drag_started() {
-                        controller.selected_canvas_node = Some(node.id);
-                        controller.selected_canvas_edge = None;
-                        ui_state.canvas_drag_snapshot =
-                            Some(controller.document.canvas_board.clone());
-                    }
-                    if drag_resp.dragged() {
-                        let d = drag_resp.drag_delta() * density / scale;
-                        controller
-                            .document
-                            .canvas_board
-                            .translate_node(node.id, d.x, d.y);
-                        controller.dirty_strokes = true;
-                    }
-                    if drag_resp.drag_stopped() {
-                        if let Some(before) = ui_state.canvas_drag_snapshot.take() {
-                            commit_board =
-                                Some((before, controller.document.canvas_board.clone()));
-                        }
-                    }
-
-                    p.rect_filled(
-                        bar_rect.shrink2(egui::vec2(1.0, 1.0)),
-                        egui::CornerRadius {
-                            nw: corner.nw,
-                            ne: corner.ne,
-                            sw: 0,
-                            se: 0,
-                        },
-                        egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 38),
-                    );
-
-                    let mut lbl_ui = ui.new_child(egui::UiBuilder::new().max_rect(
-                        bar_rect.shrink2(egui::vec2(8.0 * z, 2.0 * z)),
-                    ));
-                    lbl_ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(if is_sel { "Move" } else { group_label.as_str() })
-                                .strong()
-                                .size((12.0 * z).max(1.0))
-                                .color(accent),
-                        );
-                        if is_sel {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
-                                    delete_node_id = Some(node.id);
-                                }
-                            });
-                        }
-                    });
-
-                    if is_sel {
-                        let title_h = (22.0 * z).max(4.0);
-                        let title_rect = egui::Rect::from_min_size(
-                            egui::pos2(area_rect.min.x + 8.0 * z, area_rect.min.y + header_h + 4.0),
-                            egui::vec2((area_rect.width() - 16.0 * z).max(40.0), title_h),
-                        );
-                        let mut edit_lbl = group_label.clone();
-                        let mut t_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_rect));
-                        let resp = t_ui.add(
-                            egui::TextEdit::singleline(&mut edit_lbl)
-                                .frame(egui::Frame::NONE)
-                                .text_color(accent)
-                                .hint_text("Group label")
-                                .desired_width(title_rect.width()),
-                        );
-                        if resp.changed() {
-                            if let Some(slot) =
-                                controller.document.canvas_board.node_mut(node.id)
-                            {
-                                if let CanvasNodeKind::Group { label } = &mut slot.kind {
-                                    *label = edit_lbl;
-                                }
-                            }
-                        }
-                    }
-
-                    if is_sel {
-                        let rh = 20.0;
-                        let r_rect = egui::Rect::from_min_size(
-                            area_rect.max - egui::vec2(rh, rh),
-                            egui::vec2(rh, rh),
-                        );
-                        let r_resp = ui.interact(
-                            r_rect,
-                            egui::Id::unique(("cgroup_res", pane_tag, node.id.0)),
-                            egui::Sense::drag(),
-                        );
-                        ui.painter().circle_filled(r_rect.center(), 5.5, accent);
-                        if r_resp.drag_started() {
-                            ui_state.canvas_drag_snapshot =
-                                Some(controller.document.canvas_board.clone());
-                        }
-                        if r_resp.dragged() {
-                            let d = r_resp.drag_delta() * density / scale;
-                            if let Some(slot) =
-                                controller.document.canvas_board.node_mut(node.id)
-                            {
-                                let nw = (slot.rect.width() + d.x).max(160.0);
-                                let nh = (slot.rect.height() + d.y).max(120.0);
-                                slot.rect.max_x = slot.rect.min_x + nw;
-                                slot.rect.max_y = slot.rect.min_y + nh;
-                            }
-                        }
-                        if r_resp.drag_stopped() {
-                            if let Some(before) = ui_state.canvas_drag_snapshot.take() {
-                                commit_board =
-                                    Some((before, controller.document.canvas_board.clone()));
-                            }
-                        }
-                    }
-                });
-            continue;
-        }
-
-        // Card or NoteLink node
-        egui::Area::new(egui::Id::unique(("cnode", pane_tag, node.id.0)))
-            .interactable(!is_laser)
-            .fixed_pos(tl)
-            .constrain(false)
-            .order(egui::Order::Background)
-            .show(ctx, |ui| {
-                ui.set_clip_rect(pane_clip_dp);
-                let (area_rect, _) = ui.allocate_exact_size(size_dp, egui::Sense::hover());
-                let p = ui.painter();
-                p.rect_filled(area_rect, corner, card_surface);
-                p.rect_stroke(
-                    area_rect,
-                    corner,
-                    egui::Stroke::new(
-                        if is_sel { 2.4 } else { 1.2 },
-                        if is_sel {
-                            egui::Color32::from_rgb(56, 148, 255)
-                        } else {
-                            accent
-                        },
-                    ),
-                    egui::StrokeKind::Inside,
-                );
-
-                let pad = (8.0 * z).max(1.0);
-                let header_h = (26.0 * z).max(4.0);
-                let bar_rect = egui::Rect::from_min_size(
-                    area_rect.min,
-                    egui::vec2(area_rect.width(), header_h),
-                );
-                let drag_resp = ui.interact(
-                    bar_rect,
-                    egui::Id::unique(("cnode_drag", pane_tag, node.id.0)),
-                    if is_laser {
-                        egui::Sense::hover()
-                    } else {
-                        egui::Sense::drag()
-                    },
-                );
-                if drag_resp.is_pointer_button_down_on() {
-                    controller.selected_canvas_node = Some(node.id);
-                    controller.selected_canvas_edge = None;
-                }
-                if drag_resp.drag_started() {
-                    controller.selected_canvas_node = Some(node.id);
-                    controller.selected_canvas_edge = None;
-                    ui_state.canvas_drag_snapshot =
-                        Some(controller.document.canvas_board.clone());
-                }
-                if drag_resp.dragged() {
-                    let d = drag_resp.drag_delta() * density / scale;
-                    controller
-                        .document
-                        .canvas_board
-                        .translate_node(node.id, d.x, d.y);
-                    controller.dirty_strokes = true;
-                }
-                if drag_resp.drag_stopped() {
-                    if let Some(before) = ui_state.canvas_drag_snapshot.take() {
-                        commit_board = Some((before, controller.document.canvas_board.clone()));
-                    }
-                }
-
-                // Subtle header tint bar
-                p.rect_filled(
-                    bar_rect.shrink2(egui::vec2(1.0, 1.0)),
-                    egui::CornerRadius {
-                        nw: corner.nw,
-                        ne: corner.ne,
-                        sw: 0,
-                        se: 0,
-                    },
-                    egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36),
-                );
-
-                let content_rect = egui::Rect::from_min_max(
-                    egui::pos2(area_rect.min.x + pad, area_rect.min.y + header_h + pad * 0.5),
-                    egui::pos2(
-                        (area_rect.max.x - pad).max(area_rect.min.x + pad + 1.0),
-                        (area_rect.max.y - pad).max(area_rect.min.y + header_h + pad),
-                    ),
-                );
-
-                match &node.kind {
-                    CanvasNodeKind::Card { title, body } => {
-                        if is_sel {
-                            let mut hdr_ui = ui.new_child(egui::UiBuilder::new().max_rect(
-                                bar_rect.shrink2(egui::vec2(pad, (2.0 * z).max(0.5))),
-                            ));
-                            hdr_ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Move")
-                                        .strong()
-                                        .size((11.5 * z).max(1.0))
-                                        .color(text_primary),
-                                );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("×").clicked() {
-                                        delete_node_id = Some(node.id);
-                                    }
-                                });
-                            });
-                        }
-
-                        let body_drag_id = egui::Id::unique(("cnode_body_drag", pane_tag, node.id.0));
-                        let dragging_body = ctx.is_being_dragged(body_drag_id);
-                        let show_editors = is_sel && !dragging_body;
-
-                        let title_h = (22.0 * z).max(4.0);
-                        let title_rect = egui::Rect::from_min_size(
-                            content_rect.min,
-                            egui::vec2(content_rect.width(), title_h),
-                        );
-                        let div_y = title_rect.max.y + (3.0 * z).max(0.5);
-                        let body_rect = egui::Rect::from_min_max(
-                            egui::pos2(content_rect.min.x, (div_y + (3.0 * z).max(0.5)).min(content_rect.max.y)),
-                            content_rect.max,
-                        );
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(content_rect.min.x, div_y),
-                                egui::pos2(content_rect.max.x, div_y),
-                            ],
-                            egui::Stroke::new(
-                                1.0,
-                                egui::Color32::from_rgba_unmultiplied(
-                                    accent.r(),
-                                    accent.g(),
-                                    accent.b(),
-                                    55,
-                                ),
-                            ),
-                        );
-
-                        if show_editors {
-                            let mut t_edit = title.clone();
-                            let mut t_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_rect));
-                            let t_resp = t_ui.add(
-                                egui::TextEdit::singleline(&mut t_edit)
-                                    .font(egui::FontId::proportional((13.0 * z).max(1.0)))
-                                    .frame(egui::Frame::NONE)
-                                    .text_color(text_primary)
-                                    .hint_text("Card title")
-                                    .desired_width(title_rect.width()),
-                            );
-                            if t_resp.changed() {
-                                if let Some(slot) =
-                                    controller.document.canvas_board.node_mut(node.id)
-                                {
-                                    if let CanvasNodeKind::Card { title, .. } = &mut slot.kind {
-                                        *title = t_edit;
-                                    }
-                                }
-                            }
-                            let mut b_edit = body.clone();
-                            let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
-                            let b_resp = b_ui.add(
-                                egui::TextEdit::multiline(&mut b_edit)
-                                    .font(egui::FontId::proportional((12.0 * z).max(1.0)))
-                                    .frame(egui::Frame::NONE)
-                                    .text_color(text_primary)
-                                    .hint_text("Write notes...")
-                                    .desired_width(body_rect.width()),
-                            );
-                            if b_resp.changed() {
-                                if let Some(slot) =
-                                    controller.document.canvas_board.node_mut(node.id)
-                                {
-                                    if let CanvasNodeKind::Card { body, .. } = &mut slot.kind {
-                                        *body = b_edit;
-                                    }
-                                }
-                            }
-                        } else {
-                            let b_drag = ui.interact(
-                                content_rect,
-                                body_drag_id,
-                                if is_laser {
-                                    egui::Sense::hover()
-                                } else {
-                                    egui::Sense::click_and_drag()
-                                },
-                            );
-                            if b_drag.clicked() {
-                                controller.selected_canvas_node = Some(node.id);
-                                controller.selected_canvas_edge = None;
-                            }
-                            if b_drag.drag_started() {
-                                controller.selected_canvas_node = Some(node.id);
-                                controller.selected_canvas_edge = None;
-                                ui_state.canvas_drag_snapshot =
-                                    Some(controller.document.canvas_board.clone());
-                            }
-                            if b_drag.dragged() {
-                                let d = b_drag.drag_delta() * density / scale;
-                                controller
-                                    .document
-                                    .canvas_board
-                                    .translate_node(node.id, d.x, d.y);
-                                controller.dirty_strokes = true;
-                            }
-                            if b_drag.drag_stopped() {
-                                if let Some(before) = ui_state.canvas_drag_snapshot.take() {
-                                    commit_board =
-                                        Some((before, controller.document.canvas_board.clone()));
-                                }
-                            }
-
-                            let title_str = if title.is_empty() { "Card" } else { title.as_str() };
-                            let t_galley = ui.painter().layout(
-                                title_str.to_string(),
-                                egui::FontId::proportional((13.0 * z).max(1.0)),
-                                text_primary,
-                                title_rect.width(),
-                            );
-                            ui.painter()
-                                .with_clip_rect(pane_clip_dp.intersect(title_rect))
-                                .galley(title_rect.min, t_galley, text_primary);
-                            if !body.is_empty() {
-                                let galley = ui.painter().layout(
-                                    body.clone(),
-                                    egui::FontId::proportional((12.0 * z).max(1.0)),
-                                    text_primary,
-                                    body_rect.width(),
-                                );
-                                ui.painter()
-                                    .with_clip_rect(pane_clip_dp.intersect(body_rect))
-                                    .galley(body_rect.min, galley, text_primary);
-                            }
-                        }
-                    }
-                    CanvasNodeKind::NoteLink {
-                        note_id,
-                        title_cache,
-                    } => {
-                        let meta_opt = ui_state
-                            .cached_all_notes
-                            .iter()
-                            .find(|n| n.note_id == *note_id)
-                            .cloned();
-                        let display_title = meta_opt
-                            .as_ref()
-                            .map(|m| m.title.as_str())
-                            .unwrap_or(title_cache.as_str());
-                        let hdr_clip = pane_clip_dp.intersect(bar_rect);
-                        let title_galley = ui.painter().layout_no_wrap(
-                            format!("[Note] {display_title}"),
-                            egui::FontId::proportional((12.0 * z).max(1.0)),
-                            text_primary,
-                        );
-                        let title_pos = egui::pos2(
-                            bar_rect.min.x + pad,
-                            bar_rect.center().y - title_galley.size().y * 0.5,
-                        );
-                        ui.painter()
-                            .with_clip_rect(hdr_clip)
-                            .galley(title_pos, title_galley, text_primary);
-                        if is_sel {
-                            let mut hdr_ui = ui.new_child(egui::UiBuilder::new().max_rect(
-                                bar_rect.shrink2(egui::vec2(pad, (2.0 * z).max(0.5))),
-                            ));
-                            hdr_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
-                                    delete_node_id = Some(node.id);
-                                }
-                            });
-                        }
-
-                        let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
-                        let footer_h = (22.0 * z).max(1.0);
-                        let thumb_h = (content_rect.height() - footer_h).max(1.0);
-                        let thumb_corner = (4.0 * z).max(0.0);
-                        let (thumb_rect, thumb_resp) = b_ui.allocate_exact_size(
-                            egui::vec2(content_rect.width(), thumb_h),
-                            if is_laser {
-                                egui::Sense::hover()
-                            } else {
-                                egui::Sense::click_and_drag()
-                            },
-                        );
-                        let tp = b_ui.painter_at(thumb_rect);
-                        if let Some(thumb) = ui_state.cached_thumbs.get(note_id).cloned() {
-                            paint_thumb_summary(
-                                &tp,
-                                thumb_rect,
-                                thumb_corner,
-                                (1.1 * z).max(0.5),
-                                &thumb,
-                                ui_state,
-                            );
-                        } else {
-                            tp.rect_filled(
-                                thumb_rect,
-                                thumb_corner,
-                                if dark {
-                                    egui::Color32::from_rgb(48, 54, 64)
-                                } else {
-                                    egui::Color32::from_gray(236)
-                                },
-                            );
-                        }
-                        tp.rect_stroke(
-                            thumb_rect,
-                            thumb_corner,
-                            egui::Stroke::new((1.0 * z).max(0.5), egui::Color32::from_gray(140)),
-                            egui::StrokeKind::Inside,
-                        );
-                        if thumb_resp.clicked() {
-                            controller.selected_canvas_node = Some(node.id);
-                            controller.selected_canvas_edge = None;
-                        }
-                        if thumb_resp.drag_started() {
-                            controller.selected_canvas_node = Some(node.id);
-                            controller.selected_canvas_edge = None;
-                            ui_state.canvas_drag_snapshot =
-                                Some(controller.document.canvas_board.clone());
-                        }
-                        if thumb_resp.dragged() {
-                            let d = thumb_resp.drag_delta() * density / scale;
-                            controller
-                                .document
-                                .canvas_board
-                                .translate_node(node.id, d.x, d.y);
-                            controller.dirty_strokes = true;
-                        }
-                        if thumb_resp.drag_stopped() {
-                            if let Some(before) = ui_state.canvas_drag_snapshot.take() {
-                                commit_board =
-                                    Some((before, controller.document.canvas_board.clone()));
-                            }
-                        }
-
-                        let footer_rect = egui::Rect::from_min_max(
-                            egui::pos2(content_rect.min.x, (thumb_rect.max.y + (2.0 * z).max(0.5)).min(content_rect.max.y)),
-                            content_rect.max,
-                        );
-                        let footer_clip = pane_clip_dp.intersect(footer_rect);
-                        let fp = ui.painter().with_clip_rect(footer_clip);
-                        if let Some(m) = meta_opt {
-                            let date_galley = fp.layout_no_wrap(
-                                format!("{} | {} pg", format_date_from_ms(m.modified_at_ms), m.page_count),
-                                egui::FontId::proportional((10.0 * z).max(1.0)),
-                                text_muted,
-                            );
-                            let date_pos = egui::pos2(
-                                footer_rect.min.x,
-                                footer_rect.center().y - date_galley.size().y * 0.5,
-                            );
-                            fp.galley(date_pos, date_galley, text_muted);
-                        }
-                        let open_galley = fp.layout_no_wrap(
-                            "Open".to_string(),
-                            egui::FontId::proportional((10.5 * z).max(1.0)),
-                            accent,
-                        );
-                        let open_size = open_galley.size();
-                        let open_pos = egui::pos2(
-                            footer_rect.max.x - open_size.x,
-                            footer_rect.center().y - open_size.y * 0.5,
-                        );
-                        fp.galley(open_pos, open_galley, accent);
-                        let open_rect = egui::Rect::from_min_size(open_pos, open_size).expand(4.0 * z);
-                        if !is_laser
-                            && ui
-                                .interact(
-                                    open_rect,
-                                    egui::Id::unique(("cnode_open", pane_tag, node.id.0)),
-                                    egui::Sense::click(),
-                                )
-                                .clicked()
-                        {
-                            open_linked_note = Some((*note_id, controller.document.id));
-                        }
-                    }
-                    CanvasNodeKind::Group { .. } => {}
-                }
-
-                // Bottom-right resize handle when selected
-                if is_sel && !is_laser {
-                    let rh = 18.0;
-                    let r_rect = egui::Rect::from_min_size(
-                        area_rect.max - egui::vec2(rh, rh),
-                        egui::vec2(rh, rh),
-                    );
-                    let r_resp = ui.interact(
-                        r_rect,
-                        egui::Id::unique(("cnode_res", pane_tag, node.id.0)),
-                        egui::Sense::drag(),
-                    );
-                    ui.painter().circle_filled(
-                        r_rect.center(),
-                        5.0,
-                        egui::Color32::from_rgb(56, 148, 255),
-                    );
-                    if r_resp.drag_started() {
-                        ui_state.canvas_drag_snapshot =
-                            Some(controller.document.canvas_board.clone());
-                    }
-                    if r_resp.dragged() {
-                        let d = r_resp.drag_delta() * density / scale;
-                        if let Some(slot) = controller.document.canvas_board.node_mut(node.id) {
-                            let nw = (slot.rect.width() + d.x).max(140.0);
-                            let nh = (slot.rect.height() + d.y).max(90.0);
-                            slot.rect.max_x = slot.rect.min_x + nw;
-                            slot.rect.max_y = slot.rect.min_y + nh;
-                        }
-                    }
-                    if r_resp.drag_stopped() {
-                        if let Some(before) = ui_state.canvas_drag_snapshot.take() {
-                            commit_board =
-                                Some((before, controller.document.canvas_board.clone()));
-                        }
-                    }
-                }
-            });
-
-        // 4 Connection port dots around the card when selected or actively connecting
-        if !is_laser && (is_sel || ui_state.canvas_connecting_from.is_some()) {
-            for side in CanvasSide::ALL {
-                let (ax, ay) = side.anchor_point(node.rect);
-                let port_pos = world_to_dp(ax, ay);
-                let ps = 20.0;
-                egui::Area::new(egui::Id::unique(("cport", pane_tag, node.id.0, side as u8)))
-                    .fixed_pos(port_pos - egui::vec2(ps * 0.5, ps * 0.5))
-                    .constrain(false)
-                    .order(egui::Order::Middle)
-                    .show(ctx, |ui| {
-                        ui.set_clip_rect(pane_clip_dp);
-                        let (pr, presp) =
-                            ui.allocate_exact_size(egui::vec2(ps, ps), egui::Sense::drag());
-                        ui.painter().circle_filled(
-                            pr.center(),
-                            6.0,
-                            egui::Color32::from_rgb(56, 148, 255),
-                        );
-                        ui.painter().circle_stroke(
-                            pr.center(),
-                            6.0,
-                            egui::Stroke::new(1.5, egui::Color32::WHITE),
-                        );
-                        if presp.drag_started() {
-                            ui_state.canvas_connecting_from = Some((node.id, side));
-                        }
-                    });
-            }
-        }
-    }
-
-    if let Some(del_id) = delete_node_id {
-        let before = controller.document.canvas_board.clone();
-        let mut after = before.clone();
-        after.remove_node(del_id);
-        controller
-            .undo_stack
-            .execute(EditCommand::UpdateCanvas { before, after }, &mut controller.document);
-        controller.selected_canvas_node = None;
-        controller.dirty_strokes = true;
-    }
-    if let Some((before, after)) = commit_board {
-        if before != after {
-            controller
-                .undo_stack
-                .push_applied(EditCommand::UpdateCanvas { before, after });
-            controller.dirty_strokes = true;
-        }
-    }
-    if let Some(req) = open_linked_note {
-        ui_state.pending_open_linked_note = Some(req);
-    }
-
-    // Draw laser pointer trail and dot ABOVE all canvas cards/groups/images
-    if controller.laser.current_pos.is_some() || !controller.laser.trail.is_empty() {
-        let fg_painter = ctx
-            .layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::unique(("canvas_laser", pane_tag)),
-            ))
-            .with_clip_rect(pane_clip_dp);
-        let [r, g, b] = controller.laser.rgb();
-        let base_r = (r.clamp(0.0, 1.0) * 255.0) as u8;
-        let base_g = (g.clamp(0.0, 1.0) * 255.0) as u8;
-        let base_b = (b.clamp(0.0, 1.0) * 255.0) as u8;
-        if controller.laser.trail.len() >= 2 {
-            for w in controller.laser.trail.windows(2) {
-                let a0 = controller.laser.point_alpha(&w[0]);
-                let a1 = controller.laser.point_alpha(&w[1]);
-                let a = ((a0 + a1) * 0.5).clamp(0.0, 1.0);
-                if a > 0.02 {
-                    let p0 = world_to_dp(w[0].world_x, w[0].world_y);
-                    let p1 = world_to_dp(w[1].world_x, w[1].world_y);
-                    fg_painter.line_segment(
-                        [p0, p1],
-                        egui::Stroke::new(
-                            7.0 * a + 1.5,
-                            egui::Color32::from_rgba_unmultiplied(
-                                base_r,
-                                base_g,
-                                base_b,
-                                (a * 75.0) as u8,
-                            ),
-                        ),
-                    );
-                    fg_painter.line_segment(
-                        [p0, p1],
-                        egui::Stroke::new(
-                            3.0 * a + 0.8,
-                            egui::Color32::from_rgba_unmultiplied(
-                                base_r,
-                                base_g,
-                                base_b,
-                                (a * 235.0) as u8,
-                            ),
-                        ),
-                    );
-                }
-            }
-        }
-        if let Some((wx, wy)) = controller.laser.current_pos {
-            let p = world_to_dp(wx, wy);
-            fg_painter.circle_filled(
-                p,
-                11.0,
-                egui::Color32::from_rgba_unmultiplied(base_r, base_g, base_b, 65),
-            );
-            fg_painter.circle_filled(
-                p,
-                5.0,
-                egui::Color32::from_rgba_unmultiplied(base_r, base_g, base_b, 245),
-            );
-            fg_painter.circle_filled(p, 2.2, egui::Color32::WHITE);
-        }
-    }
-
-    // Selected Node / Edge floating inspector bar (top-anchored clear of Android taskbar)
-    let inspector_frame = toolbar_frame(ui_state.dark_mode);
-    if let Some(sel_edge_id) = controller.selected_canvas_edge {
-        if let Some(edge_clone) = controller
-            .document
-            .canvas_board
-            .edges
-            .iter()
-            .find(|e| e.id == sel_edge_id)
-            .cloned()
-        {
-            egui::Area::new(egui::Id::unique("canvas_edge_inspector"))
-                .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 86.0))
-                .order(egui::Order::Middle)
-                .show(ctx, |ui| {
-                    inspector_frame.show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Edge:");
-                            let mut lbl = edge_clone.label.clone();
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut lbl)
-                                    .hint_text("Label...")
-                                    .desired_width(120.0),
-                            );
-                            if resp.changed() {
-                                if let Some(slot) = controller
-                                    .document
-                                    .canvas_board
-                                    .edges
-                                    .iter_mut()
-                                    .find(|e| e.id == sel_edge_id)
-                                {
-                                    slot.label = lbl;
-                                }
-                            }
-                            if ui
-                                .selectable_label(edge_clone.arrow_end, "Arrow")
-                                .clicked()
-                            {
-                                let before = controller.document.canvas_board.clone();
-                                let mut after = before.clone();
-                                if let Some(slot) =
-                                    after.edges.iter_mut().find(|e| e.id == sel_edge_id)
-                                {
-                                    slot.arrow_end = !slot.arrow_end;
-                                }
-                                controller.undo_stack.execute(
-                                    EditCommand::UpdateCanvas { before, after },
-                                    &mut controller.document,
-                                );
-                            }
-                            if let Some(c) = paint_canvas_color_swatches(ui, edge_clone.color) {
-                                let before = controller.document.canvas_board.clone();
-                                let mut after = before.clone();
-                                if let Some(slot) =
-                                    after.edges.iter_mut().find(|e| e.id == sel_edge_id)
-                                {
-                                    slot.color = c;
-                                }
-                                controller.undo_stack.execute(
-                                    EditCommand::UpdateCanvas { before, after },
-                                    &mut controller.document,
-                                );
-                            }
-                            if icon_pill_btn(
-                                ui,
-                                Icon::Trash,
-                                Some("Delete"),
-                                false,
-                                false,
-                                false,
-                                dark,
-                                "Delete Edge",
-                            )
-                            .clicked()
-                            {
-                                let before = controller.document.canvas_board.clone();
-                                let mut after = before.clone();
-                                after.remove_edge(sel_edge_id);
-                                controller.undo_stack.execute(
-                                    EditCommand::UpdateCanvas { before, after },
-                                    &mut controller.document,
-                                );
-                                controller.selected_canvas_edge = None;
-                            }
-                        });
-                    });
-                });
-        }
-    } else if let Some(sel_node_id) = controller.selected_canvas_node {
-        if let Some(node_clone) = controller.document.canvas_board.node(sel_node_id).cloned() {
-            let tl = world_to_dp(node_clone.rect.min_x, node_clone.rect.min_y);
-            let br = world_to_dp(node_clone.rect.max_x, node_clone.rect.max_y);
-            let center_x = ((tl.x + br.x) * 0.5)
-                .clamp(pane_clip_dp.min.x + 140.0, (pane_clip_dp.max.x - 140.0).max(pane_clip_dp.min.x + 140.0));
-            let above_y = (tl.y - 14.0).max(pane_clip_dp.min.y + 128.0);
-            egui::Area::new(egui::Id::unique("canvas_node_inspector"))
-                .pivot(egui::Align2::CENTER_BOTTOM)
-                .fixed_pos(egui::pos2(center_x, above_y))
-                .constrain(true)
-                .order(egui::Order::Middle)
-                .show(ctx, |ui| {
-                    inspector_frame.show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if let Some(c) = paint_canvas_color_swatches(ui, node_clone.color) {
-                                let before = controller.document.canvas_board.clone();
-                                let mut after = before.clone();
-                                if let Some(slot) = after.node_mut(sel_node_id) {
-                                    slot.color = c;
-                                }
-                                controller.undo_stack.execute(
-                                    EditCommand::UpdateCanvas { before, after },
-                                    &mut controller.document,
-                                );
-                            }
-                            if let CanvasNodeKind::NoteLink { note_id, .. } = node_clone.kind {
-                                ui.separator();
-                                if icon_pill_btn(
-                                    ui,
-                                    Icon::ExternalLink,
-                                    Some("Open Note"),
-                                    false,
-                                    false,
-                                    false,
-                                    dark,
-                                    "Open Linked Note",
-                                )
-                                .clicked()
-                                {
-                                    ui_state.pending_open_linked_note =
-                                        Some((note_id, controller.document.id));
-                                }
-                            }
-                            ui.separator();
-                            if icon_pill_btn(
-                                ui,
-                                Icon::Trash,
-                                Some("Delete"),
-                                false,
-                                false,
-                                false,
-                                dark,
-                                "Delete Node",
-                            )
-                            .clicked()
-                            {
-                                let before = controller.document.canvas_board.clone();
-                                let mut after = before.clone();
-                                after.remove_node(sel_node_id);
-                                controller.undo_stack.execute(
-                                    EditCommand::UpdateCanvas { before, after },
-                                    &mut controller.document,
-                                );
-                                controller.selected_canvas_node = None;
-                            }
-                        });
-                    });
-                });
-        }
-    }
-
-    // Pass E: + Link Note searchable modal picker
-    if ui_state.show_link_note_picker {
-        egui::Area::new(egui::Id::unique("link_note_picker_modal"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                inspector_frame.show(ui, |ui| {
-                    ui.set_width(340.0);
-                    ui.horizontal(|ui| {
-                        ui.strong("Link Note to Canvas");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").clicked() {
-                                ui_state.show_link_note_picker = false;
-                            }
-                        });
-                    });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut ui_state.link_note_search)
-                            .hint_text("Search notes...")
-                            .desired_width(324.0),
-                    );
-                    ui.separator();
-                    let q = ui_state.link_note_search.trim().to_lowercase();
-                    let cur_id = controller.document.id;
-                    let vw = controller.viewport.visible_world_rect();
-                    let cx = (vw.min_x + vw.max_x) * 0.5;
-                    let cy = (vw.min_y + vw.max_y) * 0.5;
-                    egui::ScrollArea::vertical()
-                        .id_salt("link_note_list")
-                        .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            let mut any = false;
-                            for note in &ui_state.cached_all_notes {
-                                if note.note_id == cur_id {
-                                    continue;
-                                }
-                                if !q.is_empty() && !note.title.to_lowercase().contains(&q) {
-                                    continue;
-                                }
-                                any = true;
-                                let label = format!(
-                                    "{}  [{}] · {}",
-                                    note.title,
-                                    note.template_label,
-                                    format_date_from_ms(note.modified_at_ms)
-                                );
-                                if ui.selectable_label(false, label).clicked() {
-                                    let before = controller.document.canvas_board.clone();
-                                    let mut after = before.clone();
-                                    let nid = controller.id_gen.next_canvas_node_id();
-                                    after.nodes.push(CanvasNode::new_note_link(
-                                        nid,
-                                        cx - 110.0,
-                                        cy - 105.0,
-                                        note.note_id,
-                                        note.title.clone(),
-                                    ));
-                                    controller.undo_stack.execute(
-                                        EditCommand::UpdateCanvas { before, after },
-                                        &mut controller.document,
-                                    );
-                                    controller.selected_canvas_node = Some(nid);
-                                    controller.selected_canvas_edge = None;
-                                    ui_state.show_link_note_picker = false;
-                                    ui_state.link_note_search.clear();
-                                }
-                            }
-                            if !any {
-                                ui.weak("No matching notes found.");
-                            }
-                        });
-                });
-            });
-    }
-}
+use library::{format_date_from_ms, render_library_screen};
+use overlays::render_pane_overlays;
 
 fn render_page_manager_drawer(
     ctx: &egui::Context,
@@ -3429,6 +1694,7 @@ fn render_page_manager_drawer(
 
                 let page_count = controller.document.pages.len();
                 egui::ScrollArea::vertical()
+                    .id_salt("page_manager_scroll")
                     .scroll_source(egui::scroll_area::ScrollSource::ALL)
                     .max_height(460.0)
                     .show(ui, |ui| {
@@ -3438,6 +1704,7 @@ fn render_page_manager_drawer(
                             let tpl = controller.document.effective_template(idx);
                             let bg = controller.document.effective_background(idx);
 
+                            ui.push_id(page.id.0, |ui| {
                             ui.group(|ui| {
                                 ui.horizontal(|ui| {
                                     // Mini live vector thumbnail
@@ -3605,6 +1872,7 @@ fn render_page_manager_drawer(
                                     });
                                 });
                             });
+                            });
                         }
                     });
 
@@ -3650,1081 +1918,339 @@ fn render_page_manager_drawer(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_subject_row(
-    ui: &mut egui::Ui,
-    ctx: &egui::Context,
-    ui_state: &mut UiState,
-    subj: &Subject,
-    owner_div: Option<i64>,
-    indent_dp: f32,
-    group_ids: &[i64],
-    s_pos: usize,
-    row_step_dp: f32,
-    dragged_subj_id: Option<i64>,
-    prev_drop_div: Option<i64>,
-    dividers: &[Divider],
-    subjects: &mut Vec<Subject>,
-) {
-    let dot = ColorRgba::from_hex(&subj.color_hex)
-        .map(to_color32)
-        .unwrap_or(egui::Color32::LIGHT_BLUE);
-    let is_picked_s = dragged_subj_id == Some(subj.id);
-    let lift_s = ctx.animate_bool_with_time(
-        egui::Id::unique(("subj_lift", subj.id)),
-        is_picked_s,
-        0.16,
-    );
-    let y_shift_s = if let Some((drag_id, _, acc)) = ui_state.library_drag_subject {
-        if drag_id == subj.id { acc } else { 0.0 }
-    } else {
-        0.0
-    };
-    ui.push_id(("subj_row", subj.id), |ui| {
-        let is_sel_subj = ui_state.library_filter == LibraryFilter::Subject(subj.id);
-        let subj_tint = egui::Color32::from_rgba_unmultiplied(
-            dot.r(),
-            dot.g(),
-            dot.b(),
-            if is_sel_subj { 78 } else { 38 },
-        );
-        let card_fill = if lift_s > 0.01 {
-            subj_tint.lerp_to_gamma(
-                egui::Color32::from_rgba_unmultiplied(dot.r(), dot.g(), dot.b(), 140),
-                lift_s * 0.45,
-            )
-        } else {
-            subj_tint
-        };
-        let frame_stroke = if lift_s > 0.01 {
-            egui::Stroke::new(
-                1.2 * lift_s,
-                egui::Color32::from_rgba_unmultiplied(52, 138, 248, (210.0 * lift_s) as u8),
-            )
-        } else {
-            egui::Stroke::NONE
-        };
-        let shadow = if lift_s > 0.01 {
-            egui::epaint::Shadow {
-                offset: [0, (4.0 * lift_s) as i8],
-                blur: (10.0 * lift_s) as u8,
-                spread: 0,
-                color: egui::Color32::from_black_alpha((90.0 * lift_s) as u8),
-            }
-        } else {
-            egui::epaint::Shadow::NONE
-        };
-        let row_frame = egui::Frame::NONE
-            .fill(card_fill)
-            .stroke(frame_stroke)
-            .shadow(shadow)
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::symmetric(4, 2));
-        ui.add_space((y_shift_s * 0.35).clamp(-10.0, 10.0));
-        row_frame.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if indent_dp > 0.0 {
-                    ui.add_space(indent_dp);
-                }
-                let drag_s = ui.add_sized(
-                    [20.0, 20.0],
-                    egui::Label::new(
-                        egui::RichText::new("::").monospace().color(if lift_s > 0.01 {
-                            egui::Color32::from_rgb(80, 160, 255)
-                        } else {
-                            ui.visuals().weak_text_color()
-                        }),
-                    )
-                    .sense(egui::Sense::drag()),
-                );
-                if drag_s.drag_started() {
-                    ui_state.library_drag_subject = Some((subj.id, owner_div, 0.0));
-                }
-                if drag_s.dragged() {
-                    let dy = drag_s.drag_delta().y;
-                    if let Some((drag_id, _, ref mut acc)) = ui_state.library_drag_subject {
-                        if drag_id == subj.id {
-                            *acc += dy;
-                            let swap_to = if *acc >= row_step_dp && s_pos + 1 < group_ids.len() {
-                                *acc -= row_step_dp;
-                                Some(s_pos + 1)
-                            } else if *acc <= -row_step_dp && s_pos > 0 {
-                                *acc += row_step_dp;
-                                Some(s_pos - 1)
-                            } else {
-                                None
-                            };
-                            if let Some(target_pos) = swap_to {
-                                let mut new_ids = group_ids.to_vec();
-                                new_ids.swap(s_pos, target_pos);
-                                for (ord, id_val) in new_ids.iter().enumerate() {
-                                    if let Some(m) = subjects.iter_mut().find(|x| x.id == *id_val) {
-                                        m.sort_order = ord as i32;
-                                    }
-                                }
-                                subjects.sort_by_key(|x| (x.divider_id, x.sort_order, x.id));
-                                ui_state.cached_subjects = subjects.clone();
-                                ui_state.pending_reorder_subjects = Some((owner_div, new_ids));
-                            }
-                        }
-                    }
-                    ctx.request_repaint();
-                }
-                if drag_s.drag_stopped() {
-                    if let Some(target_id) = prev_drop_div {
-                        if Some(target_id) != owner_div {
-                            let mut target_ids: Vec<i64> = subjects
-                                .iter()
-                                .filter(|s| s.divider_id == Some(target_id) && s.id != subj.id)
-                                .map(|s| s.id)
-                                .collect();
-                            target_ids.push(subj.id);
-                            if let Some(m) = subjects.iter_mut().find(|x| x.id == subj.id) {
-                                m.divider_id = Some(target_id);
-                                m.sort_order = (target_ids.len() - 1) as i32;
-                            }
-                            subjects.sort_by_key(|x| (x.divider_id, x.sort_order, x.id));
-                            ui_state.cached_subjects = subjects.clone();
-                            ui_state.pending_reorder_subjects = Some((Some(target_id), target_ids));
-                            if let Some(td) = dividers.iter().find(|d| d.id == target_id) {
-                                if td.collapsed {
-                                    ui_state.pending_toggle_divider = Some(target_id);
-                                }
-                            }
-                        }
-                    }
-                    ui_state.library_drag_subject = None;
-                }
-
-                let ren_subj_id = egui::Id::unique("lib_rename_subj");
-                let mut ren_subj: Option<(i64, String)> =
-                    ctx.data(|d| d.get_temp(ren_subj_id).unwrap_or(None));
-                if matches!(&ren_subj, Some((id, _)) if *id == subj.id) {
-                    let mut buf = ren_subj.as_ref().unwrap().1.clone();
-                    let ed = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(110.0));
-                    if ed.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        let trimmed = buf.trim();
-                        if !trimmed.is_empty() {
-                            ui_state.pending_rename_subject = Some((subj.id, trimmed.to_string()));
-                            if let Some(m) =
-                                ui_state.cached_subjects.iter_mut().find(|x| x.id == subj.id)
-                            {
-                                m.name = trimmed.to_string();
-                            }
-                        }
-                        ren_subj = None;
-                    } else {
-                        ren_subj = Some((subj.id, buf));
-                    }
-                    ctx.data_mut(|d| d.insert_temp(ren_subj_id, ren_subj));
-                } else {
-                    let s_resp = ui.selectable_label(is_sel_subj, &subj.name);
-                    if s_resp.double_clicked() {
-                        ctx.data_mut(|d| {
-                            d.insert_temp(ren_subj_id, Some((subj.id, subj.name.clone())))
-                        });
-                    } else if s_resp.clicked() {
-                        ui_state.library_filter = LibraryFilter::Subject(subj.id);
-                        ui_state.library_needs_refresh = true;
-                    }
-                }
-
-                let cp_id = egui::Id::unique("lib_color_picker_subj");
-                let mut open_subj: Option<i64> = ctx.data(|d| d.get_temp(cp_id).unwrap_or(None));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (dot_r, dot_resp) =
-                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                    ui.painter().circle_filled(dot_r.center(), 6.0, dot);
-                    ui.painter().circle_stroke(
-                        dot_r.center(),
-                        6.0,
-                        egui::Stroke::new(1.0, egui::Color32::from_white_alpha(160)),
-                    );
-                    if dot_resp.on_hover_text("Change subject color").clicked() {
-                        open_subj = if open_subj == Some(subj.id) {
-                            None
-                        } else {
-                            Some(subj.id)
-                        };
-                        ctx.data_mut(|d| d.insert_temp(cp_id, open_subj));
-                    }
-                });
-            });
-        });
-
-        let cp_id = egui::Id::unique("lib_color_picker_subj");
-        let open_subj: Option<i64> = ctx.data(|d| d.get_temp(cp_id).unwrap_or(None));
-        if open_subj == Some(subj.id) {
-            ui.horizontal(|ui| {
-                ui.add_space(if indent_dp > 0.0 { 28.0 } else { 16.0 });
-                ui.spacing_mut().item_spacing.x = 5.0;
-                for hex in [
-                    "#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6", "#EC4899", "#06B6D4",
-                    "#64748B",
-                ] {
-                    let sw_col = ColorRgba::from_hex(hex)
-                        .map(to_color32)
-                        .unwrap_or(egui::Color32::from_rgb(59, 130, 246));
-                    let (sr, sresp) =
-                        ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
-                    ui.painter().circle_filled(sr.center(), 6.5, sw_col);
-                    if sresp.clicked() {
-                        ui_state.pending_update_subject_color = Some((subj.id, hex.to_string()));
-                        if let Some(m) =
-                            ui_state.cached_subjects.iter_mut().find(|x| x.id == subj.id)
-                        {
-                            m.color_hex = hex.to_string();
-                        }
-                        ctx.data_mut(|d| d.insert_temp::<Option<i64>>(cp_id, None));
-                    }
-                }
-            });
-        }
-        if lift_s > 0.01 && lift_s < 0.99 {
-            ctx.request_repaint();
-        }
-    });
-}
-
-fn render_library_screen(ctx: &egui::Context, ui_state: &mut UiState) {
-    ctx.root_ui(|ui| {
-        egui::Panel::left("library_sidebar")
-            .resizable(false)
-            .default_size(240.0)
-            .show(ui, |ui| {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.heading("Notaphile Library");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let desired = egui::vec2(50.0, 24.0);
-                        let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-                        if resp.clicked() {
-                            ui_state.dark_mode = !ui_state.dark_mode;
-                        }
-                        if ui.is_rect_visible(rect) {
-                            let anim = ui.ctx().animate_bool_responsive(resp.id, ui_state.dark_mode);
-                            let radius = rect.height() * 0.5;
-                            let track_color = if ui_state.dark_mode {
-                                egui::Color32::from_rgb(59, 130, 246)
-                            } else {
-                                egui::Color32::from_rgb(203, 213, 225)
-                            };
-                            ui.painter().rect_filled(rect, radius, track_color);
-                            let sun_center = egui::pos2(rect.left() + radius, rect.center().y);
-                            let moon_center = egui::pos2(rect.right() - radius, rect.center().y);
-                            let icon_size = 13.0;
-                            let sun_col = if ui_state.dark_mode {
-                                egui::Color32::from_white_alpha(150)
-                            } else {
-                                egui::Color32::from_rgb(217, 119, 6)
-                            };
-                            let moon_col = if ui_state.dark_mode {
-                                egui::Color32::from_rgb(30, 58, 138)
-                            } else {
-                                egui::Color32::from_rgb(100, 116, 139)
-                            };
-                            let knob_r = radius - 2.5;
-                            let knob_x = egui::lerp(
-                                (rect.left() + radius)..=(rect.right() - radius),
-                                anim,
-                            );
-                            let knob_center = egui::pos2(knob_x, rect.center().y);
-                            ui.painter().circle_filled(
-                                knob_center,
-                                knob_r,
-                                egui::Color32::WHITE,
-                            );
-                            crate::icons::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_center_size(sun_center, egui::vec2(icon_size, icon_size)),
-                                Icon::Sun,
-                                sun_col,
-                            );
-                            crate::icons::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_center_size(moon_center, egui::vec2(icon_size, icon_size)),
-                                Icon::Moon,
-                                moon_col,
-                            );
-                        }
-                        resp.on_hover_text(if ui_state.dark_mode {
-                            "Switch to Light Mode"
-                        } else {
-                            "Switch to Dark Mode"
-                        });
-                    });
-                });
-                ui.separator();
-
-                let mut pick_filter = |ui: &mut egui::Ui, label: &str, f: LibraryFilter| {
-                    if ui.selectable_label(ui_state.library_filter == f, label).clicked() {
-                        ui_state.library_filter = f;
-                        ui_state.library_needs_refresh = true;
-                    }
-                };
-                pick_filter(ui, "All Notes", LibraryFilter::AllNotes);
-                pick_filter(ui, "Recent", LibraryFilter::Recent);
-                pick_filter(ui, "Favorites", LibraryFilter::Favorites);
-                pick_filter(ui, "Trash (30d)", LibraryFilter::Trash);
-
-                ui.separator();
-                let show_add_id = egui::Id::unique("lib_show_add_menu");
-                let mut show_add_menu: bool = ctx.data(|d| d.get_temp(show_add_id).unwrap_or(false));
-                ui.horizontal(|ui| {
-                    ui.strong("Subjects");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_only_btn(
-                            ui,
-                            Icon::Plus,
-                            show_add_menu,
-                            true,
-                            false,
-                            ui_state.dark_mode,
-                            "Add Subject or Divider",
-                        )
-                        .clicked()
-                        {
-                            show_add_menu = !show_add_menu;
-                            ctx.data_mut(|d| d.insert_temp(show_add_id, show_add_menu));
-                        }
-                    });
-                });
-                if show_add_menu {
-                    egui::Frame::NONE
-                        .fill(if ui_state.dark_mode {
-                            egui::Color32::from_rgb(36, 40, 50)
-                        } else {
-                            egui::Color32::from_rgb(238, 242, 248)
-                        })
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .inner_margin(egui::Margin::same(6))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut ui_state.new_divider_name)
-                                        .hint_text("Divider...")
-                                        .desired_width(120.0),
-                                );
-                                if ui.button("Add").clicked()
-                                    && !ui_state.new_divider_name.trim().is_empty()
-                                {
-                                    ui_state.pending_create_divider =
-                                        Some(ui_state.new_divider_name.trim().to_string());
-                                    ui_state.new_divider_name.clear();
-                                    ctx.data_mut(|d| d.insert_temp(show_add_id, false));
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut ui_state.new_subject_name)
-                                        .hint_text("Subject...")
-                                        .desired_width(120.0),
-                                );
-                                if ui.button("Add").clicked()
-                                    && !ui_state.new_subject_name.trim().is_empty()
-                                {
-                                    let first_div = ui_state.cached_dividers.first().map(|d| d.id);
-                                    ui_state.pending_create_subject = Some((
-                                        first_div,
-                                        ui_state.new_subject_name.trim().to_string(),
-                                    ));
-                                    ui_state.new_subject_name.clear();
-                                    ctx.data_mut(|d| d.insert_temp(show_add_id, false));
-                                }
-                            });
-                        });
-                }
-
-                let mut dividers = ui_state.cached_dividers.clone();
-                let mut subjects = ui_state.cached_subjects.clone();
-                egui::ScrollArea::vertical()
-                    .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                    .max_height(ui.available_height().max(120.0))
-                    .show(ui, |ui| {
-                    let row_step_dp = 28.0_f32;
-                    let dragged_div_id = ui_state.library_drag_divider.map(|(id, _)| id);
-                    let dragged_subj_id = ui_state.library_drag_subject.map(|(id, _, _)| id);
-                    let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
-                    let mut div_rects: Vec<(i64, egui::Rect)> = Vec::with_capacity(dividers.len());
-                    let mut drop_target_div: Option<i64> = None;
-                    let prev_drop_div: Option<i64> = ctx.data(|d| {
-                        d.get_temp(egui::Id::unique("lib_drop_target_div"))
-                            .unwrap_or(None)
-                    });
-                    for d_idx in 0..dividers.len() {
-                        let div = dividers[d_idx].clone();
-                        let is_picked = dragged_div_id == Some(div.id);
-                        let is_drop_target =
-                            dragged_subj_id.is_some() && prev_drop_div == Some(div.id);
-                        let lift = ctx.animate_bool_with_time(
-                            egui::Id::unique(("div_lift", div.id)),
-                            is_picked,
-                            0.16,
-                        );
-                        let y_shift = if let Some((did, acc)) = ui_state.library_drag_divider {
-                            if did == div.id { acc } else { 0.0 }
-                        } else {
-                            0.0
-                        };
-                        ui.push_id(("div_row", div.id), |ui| {
-                            let base_bg = ui.visuals().widgets.inactive.bg_fill;
-                            let card_fill = if lift > 0.01 {
-                                base_bg.lerp_to_gamma(
-                                    egui::Color32::from_rgba_unmultiplied(44, 128, 246, 220),
-                                    lift * 0.25,
-                                )
-                            } else if is_drop_target {
-                                egui::Color32::from_rgba_unmultiplied(44, 128, 246, 55)
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            };
-                            let frame_stroke = if lift > 0.01 {
-                                egui::Stroke::new(
-                                    1.2 * lift,
-                                    egui::Color32::from_rgba_unmultiplied(
-                                        52,
-                                        138,
-                                        248,
-                                        (210.0 * lift) as u8,
-                                    ),
-                                )
-                            } else if is_drop_target {
-                                egui::Stroke::new(1.5, egui::Color32::from_rgb(52, 138, 248))
-                            } else {
-                                egui::Stroke::NONE
-                            };
-                            let shadow = if lift > 0.01 {
-                                egui::epaint::Shadow {
-                                    offset: [0, (4.0 * lift) as i8],
-                                    blur: (10.0 * lift) as u8,
-                                    spread: 0,
-                                    color: egui::Color32::from_black_alpha((90.0 * lift) as u8),
-                                }
-                            } else {
-                                egui::epaint::Shadow::NONE
-                            };
-                            let row_frame = egui::Frame::NONE
-                                .fill(card_fill)
-                                .stroke(frame_stroke)
-                                .shadow(shadow)
-                                .corner_radius(egui::CornerRadius::same(6))
-                                .inner_margin(egui::Margin::symmetric(4, 2));
-                            ui.add_space((y_shift * 0.35).clamp(-10.0, 10.0));
-                            let frame_resp = row_frame.show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let drag_lbl = ui.add_sized(
-                                        [20.0, 20.0],
-                                        egui::Label::new(
-                                            egui::RichText::new("::")
-                                                .monospace()
-                                                .color(if lift > 0.01 {
-                                                    egui::Color32::from_rgb(80, 160, 255)
-                                                } else {
-                                                    ui.visuals().weak_text_color()
-                                                }),
-                                        )
-                                        .sense(egui::Sense::drag()),
-                                    );
-                                    if drag_lbl.drag_started() {
-                                        ui_state.library_drag_divider = Some((div.id, 0.0));
-                                    }
-                                    if drag_lbl.dragged() {
-                                        let dy = drag_lbl.drag_delta().y;
-                                        if let Some((did, ref mut acc)) =
-                                            ui_state.library_drag_divider
-                                        {
-                                            if did == div.id {
-                                                *acc += dy;
-                                                if *acc >= row_step_dp && d_idx + 1 < dividers.len()
-                                                {
-                                                    dividers.swap(d_idx, d_idx + 1);
-                                                    *acc -= row_step_dp;
-                                                    ui_state.cached_dividers = dividers.clone();
-                                                    ui_state.pending_reorder_dividers = Some(
-                                                        dividers.iter().map(|d| d.id).collect(),
-                                                    );
-                                                } else if *acc <= -row_step_dp && d_idx > 0 {
-                                                    dividers.swap(d_idx, d_idx - 1);
-                                                    *acc += row_step_dp;
-                                                    ui_state.cached_dividers = dividers.clone();
-                                                    ui_state.pending_reorder_dividers = Some(
-                                                        dividers.iter().map(|d| d.id).collect(),
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        ctx.request_repaint();
-                                    }
-                                    if drag_lbl.drag_stopped() {
-                                        ui_state.library_drag_divider = None;
-                                    }
-                                    if icon_only_btn(
-                                        ui,
-                                        if div.collapsed {
-                                            Icon::ChevronRight
-                                        } else {
-                                            Icon::ChevronDown
-                                        },
-                                        false,
-                                        true,
-                                        false,
-                                        ui_state.dark_mode,
-                                        if div.collapsed { "Expand" } else { "Collapse" },
-                                    )
-                                    .clicked()
-                                    {
-                                        ui_state.pending_toggle_divider = Some(div.id);
-                                    }
-                                    let ren_div_id = egui::Id::unique("lib_rename_div");
-                                    let mut ren_div: Option<(i64, String)> =
-                                        ctx.data(|d| d.get_temp(ren_div_id).unwrap_or(None));
-                                    if matches!(&ren_div, Some((id, _)) if *id == div.id) {
-                                        let mut buf = ren_div.as_ref().unwrap().1.clone();
-                                        let ed = ui.add(
-                                            egui::TextEdit::singleline(&mut buf)
-                                                .desired_width(120.0),
-                                        );
-                                        if ed.lost_focus()
-                                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                        {
-                                            let trimmed = buf.trim();
-                                            if !trimmed.is_empty() {
-                                                ui_state.pending_rename_divider =
-                                                    Some((div.id, trimmed.to_string()));
-                                                if let Some(m) = ui_state
-                                                    .cached_dividers
-                                                    .iter_mut()
-                                                    .find(|x| x.id == div.id)
-                                                {
-                                                    m.name = trimmed.to_string();
-                                                }
-                                            }
-                                            ren_div = None;
-                                        } else {
-                                            ren_div = Some((div.id, buf));
-                                        }
-                                        ctx.data_mut(|d| d.insert_temp(ren_div_id, ren_div));
-                                    } else {
-                                        let d_resp = ui.selectable_label(false, &div.name);
-                                        if d_resp.double_clicked() {
-                                            ctx.data_mut(|d| {
-                                                d.insert_temp(
-                                                    ren_div_id,
-                                                    Some((div.id, div.name.clone())),
-                                                )
-                                            });
-                                        } else if d_resp.clicked() {
-                                            ui_state.pending_toggle_divider = Some(div.id);
-                                        }
-                                    }
-                                });
-                            });
-                            div_rects.push((div.id, frame_resp.response.rect));
-                            if lift > 0.01 && lift < 0.99 {
-                                ctx.request_repaint();
-                            }
-                        });
-                        if !div.collapsed {
-                            let group_ids: Vec<i64> = subjects
-                                .iter()
-                                .filter(|s| s.divider_id == Some(div.id))
-                                .map(|s| s.id)
-                                .collect();
-                            for (s_pos, sid) in group_ids.iter().enumerate() {
-                                let Some(subj) = subjects.iter().find(|s| s.id == *sid).cloned()
-                                else {
-                                    continue;
-                                };
-                                render_subject_row(
-                                    ui,
-                                    ctx,
-                                    ui_state,
-                                    &subj,
-                                    Some(div.id),
-                                    12.0,
-                                    &group_ids,
-                                    s_pos,
-                                    row_step_dp,
-                                    dragged_subj_id,
-                                    prev_drop_div,
-                                    &dividers,
-                                    &mut subjects,
-                                );
-                            }
-                        }
-                    }
-                    let ungrouped_ids: Vec<i64> = subjects
-                        .iter()
-                        .filter(|s| s.divider_id.is_none())
-                        .map(|s| s.id)
-                        .collect();
-                    for (s_pos, sid) in ungrouped_ids.iter().enumerate() {
-                        let Some(subj) = subjects.iter().find(|s| s.id == *sid).cloned() else {
-                            continue;
-                        };
-                        render_subject_row(
-                            ui,
-                            ctx,
-                            ui_state,
-                            &subj,
-                            None,
-                            0.0,
-                            &ungrouped_ids,
-                            s_pos,
-                            row_step_dp,
-                            dragged_subj_id,
-                            prev_drop_div,
-                            &dividers,
-                            &mut subjects,
-                        );
-                    }
-                    if let (Some(_), Some(pos)) = (ui_state.library_drag_subject, pointer_pos) {
-                        for (did, rect) in &div_rects {
-                            if pos.y >= rect.min.y - 4.0 && pos.y <= rect.max.y + 4.0 {
-                                drop_target_div = Some(*did);
-                                break;
-                            }
-                        }
-                    }
-                    ctx.data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::unique("lib_drop_target_div"),
-                            drop_target_div,
-                        );
-                    });
-                });
-            });
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("< Back to Note").clicked() {
-                    ui_state.screen = AppScreen::Editor;
-                }
-                ui.separator();
-                let search_resp = ui.add(
-                    egui::TextEdit::singleline(&mut ui_state.search_query)
-                        .hint_text("Search titles, subjects, text, bookmarks...")
-                        .desired_width(260.0),
-                );
-                if search_resp.changed() {
-                    ui_state.library_needs_refresh = true;
-                }
-
-                for sort in [
-                    SortOrder::ModifiedDesc,
-                    SortOrder::CreatedDesc,
-                    SortOrder::NameAsc,
-                ] {
-                    if ui
-                        .selectable_label(ui_state.library_sort == sort, sort.label())
-                        .clicked()
-                    {
-                        ui_state.library_sort = sort;
-                        ui_state.library_needs_refresh = true;
-                    }
-                }
-
-                if ui
-                    .selectable_label(ui_state.library_view == LibraryViewMode::Grid, "Grid")
-                    .clicked()
-                {
-                    ui_state.library_view = LibraryViewMode::Grid;
-                }
-                if ui
-                    .selectable_label(ui_state.library_view == LibraryViewMode::List, "List")
-                    .clicked()
-                {
-                    ui_state.library_view = LibraryViewMode::List;
-                }
-
-                if ui
-                    .selectable_label(ui_state.show_new_note_dialog, "+ New Note")
-                    .clicked()
-                {
-                    ui_state.show_new_note_dialog = !ui_state.show_new_note_dialog;
-                    if ui_state.show_new_note_dialog {
-                        ui_state.show_new_canvas_dialog = false;
-                    }
-                }
-                if ui
-                    .selectable_label(ui_state.show_new_canvas_dialog, "+ New Canvas")
-                    .clicked()
-                {
-                    ui_state.show_new_canvas_dialog = !ui_state.show_new_canvas_dialog;
-                    if ui_state.show_new_canvas_dialog {
-                        ui_state.show_new_note_dialog = false;
-                    }
-                }
-                if ui.button("Import PDF").clicked() {
-                    ui_state.pending_import_pdf_new_note = true;
-                }
-            });
-
-            if ui_state.show_new_canvas_dialog {
-                ui.group(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Canvas Title:");
-                        ui.text_edit_singleline(&mut ui_state.new_canvas_title);
-                        for bg in PaperBackground::ALL {
-                            if ui
-                                .selectable_label(ui_state.new_note_background == bg, bg.label())
-                                .clicked()
-                            {
-                                ui_state.new_note_background = bg;
-                            }
-                        }
-                        if ui.button("Create Canvas").clicked() {
-                            let subj_id = match ui_state.library_filter {
-                                LibraryFilter::Subject(sid) => Some(sid),
-                                _ => ui_state.cached_subjects.first().map(|s| s.id),
-                            };
-                            let title = if ui_state.new_canvas_title.trim().is_empty() {
-                                "Untitled Canvas".to_string()
-                            } else {
-                                ui_state.new_canvas_title.trim().to_string()
-                            };
-                            ui_state.pending_create_canvas =
-                                Some((title, subj_id, ui_state.new_note_background));
-                            ui_state.show_new_canvas_dialog = false;
-                        }
-                    });
-                });
-            }
-
-            if ui_state.show_new_note_dialog {
-                ui.group(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("Title:");
-                        ui.text_edit_singleline(&mut ui_state.new_note_title);
-                        for (lbl, tpl) in [
-                            ("Blank", PaperTemplate::Blank),
-                            ("Lined", PaperTemplate::Lined { spacing: LineSpacing::Medium }),
-                            ("Grid", PaperTemplate::Grid { spacing: GridSpacing::Medium }),
-                            ("Dotted", PaperTemplate::Dotted { spacing: GridSpacing::Medium }),
-                            ("Cornell", PaperTemplate::Cornell { spacing: LineSpacing::Medium }),
-                        ] {
-                            if ui
-                                .selectable_label(
-                                    ui_state.new_note_template.shader_kind() == tpl.shader_kind(),
-                                    lbl,
-                                )
-                                .clicked()
-                            {
-                                ui_state.new_note_template = tpl;
-                            }
-                        }
-                        for bg in PaperBackground::ALL {
-                            if ui
-                                .selectable_label(ui_state.new_note_background == bg, bg.label())
-                                .clicked()
-                            {
-                                ui_state.new_note_background = bg;
-                            }
-                        }
-                        if ui.button("Create").clicked() {
-                            let subj_id = match ui_state.library_filter {
-                                LibraryFilter::Subject(sid) => Some(sid),
-                                _ => ui_state.cached_subjects.first().map(|s| s.id),
-                            };
-                            let title = if ui_state.new_note_title.trim().is_empty() {
-                                "Untitled Note".to_string()
-                            } else {
-                                ui_state.new_note_title.trim().to_string()
-                            };
-                            ui_state.pending_create_note = Some((
-                                title,
-                                subj_id,
-                                ui_state.new_note_template,
-                                ui_state.new_note_background,
-                                ui_state.new_note_infinite,
-                            ));
-                            ui_state.show_new_note_dialog = false;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Canvas:");
-                        if ui
-                            .selectable_label(!ui_state.new_note_infinite, "Paged (A4)")
-                            .clicked()
-                        {
-                            ui_state.new_note_infinite = false;
-                        }
-                        if ui
-                            .selectable_label(ui_state.new_note_infinite, "Infinite Canvas")
-                            .clicked()
-                        {
-                            ui_state.new_note_infinite = true;
-                        }
-                    });
-                });
-            }
-
-            ui.separator();
-
-            let notes = ui_state.cached_notes.clone();
-            let is_trash = ui_state.library_filter == LibraryFilter::Trash;
-
-            egui::ScrollArea::vertical()
-                .scroll_source(egui::scroll_area::ScrollSource::ALL)
-                .show(ui, |ui| {
-                if notes.is_empty() {
-                    ui.label("No notes match this filter.");
-                    return;
-                }
-                match ui_state.library_view {
-                    LibraryViewMode::Grid => {
-                        ui.horizontal_wrapped(|ui| {
-                            for note in &notes {
-                                ui.group(|ui| {
-                                    ui.set_width(180.0);
-                                    let (thumb_rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(168.0, 210.0),
-                                        egui::Sense::click(),
-                                    );
-                                    let painter = ui.painter_at(thumb_rect);
-                                    if let Some(thumb) =
-                                        ui_state.cached_thumbs.get(&note.note_id).cloned()
-                                    {
-                                        paint_thumb_summary(
-                                            &painter,
-                                            thumb_rect,
-                                            6.0,
-                                            1.2,
-                                            &thumb,
-                                            ui_state,
-                                        );
-                                    } else {
-                                        painter.rect_filled(
-                                            thumb_rect,
-                                            6.0,
-                                            egui::Color32::from_gray(245),
-                                        );
-                                    }
-                                    painter.rect_stroke(
-                                        thumb_rect,
-                                        6.0,
-                                        egui::Stroke::new(1.0, egui::Color32::from_gray(190)),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    if resp.clicked() && !is_trash {
-                                        ui_state.pending_open_note = Some(note.note_id);
-                                    }
-
-                                    ui.horizontal(|ui| {
-                                        ui.strong(&note.title);
-                                        if note.template_label == "Canvas" {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(54, 178, 212),
-                                                "[Canvas]",
-                                            );
-                                        }
-                                    });
-                                    let date_ms = if ui_state.library_sort == SortOrder::CreatedDesc
-                                    {
-                                        note.created_at_ms
-                                    } else {
-                                        note.modified_at_ms
-                                    };
-                                    ui.small(format!(
-                                        "{} | {} pg | {}",
-                                        format_date_from_ms(date_ms),
-                                        note.page_count,
-                                        note.template_label,
-                                    ));
-                                    ui.horizontal(|ui| {
-                                        if is_trash {
-                                            if icon_only_btn(
-                                                ui,
-                                                Icon::Undo,
-                                                false,
-                                                true,
-                                                false,
-                                                ui_state.dark_mode,
-                                                "Restore",
-                                            )
-                                            .clicked()
-                                            {
-                                                ui_state.pending_restore_note = Some(note.note_id);
-                                            }
-                                            if icon_only_btn(
-                                                ui,
-                                                Icon::Trash,
-                                                false,
-                                                true,
-                                                true,
-                                                ui_state.dark_mode,
-                                                "Delete Permanently",
-                                            )
-                                            .clicked()
-                                            {
-                                                ui_state.pending_purge_note = Some(note.note_id);
-                                            }
-                                        } else {
-                                            if icon_only_btn(
-                                                ui,
-                                                Icon::Bookmark,
-                                                note.favorite,
-                                                true,
-                                                false,
-                                                ui_state.dark_mode,
-                                                if note.favorite { "Unfavorite" } else { "Favorite" },
-                                            )
-                                            .clicked()
-                                            {
-                                                ui_state.pending_toggle_fav =
-                                                    Some((note.note_id, !note.favorite));
-                                            }
-                                            if icon_only_btn(
-                                                ui,
-                                                Icon::ExternalLink,
-                                                false,
-                                                true,
-                                                false,
-                                                ui_state.dark_mode,
-                                                "Open",
-                                            )
-                                            .clicked()
-                                            {
-                                                ui_state.pending_open_note = Some(note.note_id);
-                                            }
-                                            if icon_only_btn(
-                                                ui,
-                                                Icon::Trash,
-                                                false,
-                                                true,
-                                                false,
-                                                ui_state.dark_mode,
-                                                "Move to Trash",
-                                            )
-                                            .clicked()
-                                            {
-                                                ui_state.pending_trash_note = Some(note.note_id);
-                                            }
-                                        }
-                                    });
-                                });
-                            }
-                        });
-                    }
-                    LibraryViewMode::List => {
-                        for note in &notes {
-                            ui.group(|ui| {
-                                ui.horizontal(|ui| {
-                                    if !is_trash
-                                        && icon_only_btn(
-                                            ui,
-                                            Icon::ExternalLink,
-                                            false,
-                                            true,
-                                            false,
-                                            ui_state.dark_mode,
-                                            "Open",
-                                        )
-                                        .clicked()
-                                    {
-                                        ui_state.pending_open_note = Some(note.note_id);
-                                    }
-                                    ui.strong(&note.title);
-                                    if note.template_label == "Canvas" {
-                                        ui.colored_label(
-                                            egui::Color32::from_rgb(54, 178, 212),
-                                            "[Canvas]",
-                                        );
-                                    }
-                                    let date_ms = if ui_state.library_sort == SortOrder::CreatedDesc
-                                    {
-                                        note.created_at_ms
-                                    } else {
-                                        note.modified_at_ms
-                                    };
-                                    ui.label(format!(
-                                        "{}  ({} pages, {})",
-                                        format_date_from_ms(date_ms),
-                                        note.page_count,
-                                        note.template_label
-                                    ));
-                                    if is_trash {
-                                        if icon_only_btn(
-                                            ui,
-                                            Icon::Undo,
-                                            false,
-                                            true,
-                                            false,
-                                            ui_state.dark_mode,
-                                            "Restore",
-                                        )
-                                        .clicked()
-                                        {
-                                            ui_state.pending_restore_note = Some(note.note_id);
-                                        }
-                                        if icon_only_btn(
-                                            ui,
-                                            Icon::Trash,
-                                            false,
-                                            true,
-                                            true,
-                                            ui_state.dark_mode,
-                                            "Delete Permanently",
-                                        )
-                                        .clicked()
-                                        {
-                                            ui_state.pending_purge_note = Some(note.note_id);
-                                        }
-                                    } else {
-                                        if icon_only_btn(
-                                            ui,
-                                            Icon::Bookmark,
-                                            note.favorite,
-                                            true,
-                                            false,
-                                            ui_state.dark_mode,
-                                            if note.favorite { "Unfavorite" } else { "Favorite" },
-                                        )
-                                        .clicked()
-                                        {
-                                            ui_state.pending_toggle_fav =
-                                                Some((note.note_id, !note.favorite));
-                                        }
-                                        if icon_only_btn(
-                                            ui,
-                                            Icon::Trash,
-                                            false,
-                                            true,
-                                            false,
-                                            ui_state.dark_mode,
-                                            "Move to Trash",
-                                        )
-                                        .clicked()
-                                        {
-                                            ui_state.pending_trash_note = Some(note.note_id);
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                    }
-                }
-            });
-        });
-    });
-}
-
-/// Formats a Unix timestamp in milliseconds as `YYYY-MM-DD` without external date crates.
-fn format_date_from_ms(ms: i64) -> String {
-    let days = ms.div_euclid(86_400_000) + 719_468;
-    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
-    let doe = (days - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}")
-}
-
 /// Builds the Phase 4 floating tablet UI (Library screen or Editor workspace).
+#[allow(clippy::too_many_arguments)]
+fn render_text_editing_suite(
+    ui: &mut egui::Ui,
+    dark: bool,
+    font_family: &mut FontFamily,
+    font_size_pt: &mut f32,
+    bold: &mut bool,
+    italic: &mut bool,
+    underline: &mut bool,
+    align: &mut TextAlign,
+    list_style: &mut ListStyle,
+    color: &mut Option<ColorRgba>,
+    highlight: &mut Option<ColorRgba>,
+) -> bool {
+    let mut list_changed = false;
+    let accent = egui::Color32::from_rgb(52, 138, 248);
+    let inactive_bg = if dark {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(15, 23, 42, 14)
+    };
+    let fg_normal = if dark {
+        egui::Color32::from_rgb(226, 232, 240)
+    } else {
+        egui::Color32::from_rgb(30, 41, 59)
+    };
+    let ring_col = if dark {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_rgb(15, 23, 42)
+    };
+
+    let pill = |ui: &mut egui::Ui, label: &str, active: bool, w: f32, tip: &str| -> bool {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
+        let bg = if active { accent } else { inactive_bg };
+        let fg = if active { egui::Color32::WHITE } else { fg_normal };
+        ui.painter().rect_filled(rect, 6.0, bg);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(11.5),
+            fg,
+        );
+        resp.on_hover_text(tip).clicked()
+    };
+
+    let icon_pill = |ui: &mut egui::Ui,
+                     active: bool,
+                     w: f32,
+                     tip: &str,
+                     draw: &dyn Fn(&egui::Painter, egui::Rect, egui::Color32)|
+     -> bool {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
+        let bg = if active { accent } else { inactive_bg };
+        let fg = if active { egui::Color32::WHITE } else { fg_normal };
+        ui.painter().rect_filled(rect, 6.0, bg);
+        draw(ui.painter(), rect, fg);
+        resp.on_hover_text(tip).clicked()
+    };
+
+    ui.spacing_mut().item_spacing.x = 3.0;
+
+    // 1. Font family pills: Sans / Serif / Mono
+    for (fam, lbl) in [
+        (FontFamily::Sans, "Sans"),
+        (FontFamily::Serif, "Serif"),
+        (FontFamily::Mono, "Mono"),
+    ] {
+        if pill(ui, lbl, *font_family == fam, 38.0, lbl) {
+            *font_family = fam;
+        }
+    }
+
+    ui.separator();
+
+    // 2. Font size: - / current pt / + (clamped 10.0..=48.0)
+    if icon_pill(ui, false, 24.0, "Decrease font size", &|p, r, fg| {
+        let c = r.center();
+        p.line_segment(
+            [egui::pos2(c.x - 4.5, c.y), egui::pos2(c.x + 4.5, c.y)],
+            egui::Stroke::new(1.6, fg),
+        );
+    }) {
+        *font_size_pt = (*font_size_pt - 2.0).clamp(10.0, 48.0);
+    }
+    let sz_id = ui.scope_id().with("text_suite_font_sz");
+    let mut sz_buf: String = ui
+        .ctx()
+        .data(|d| d.get_temp(sz_id))
+        .unwrap_or_else(|| format!("{:.0}", font_size_pt.clamp(10.0, 48.0)));
+    let (sz_rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 24.0), egui::Sense::hover());
+    ui.painter().rect_filled(sz_rect, 6.0, inactive_bg);
+    let mut sz_ui = ui.new_child(egui::UiBuilder::new().max_rect(sz_rect));
+    sz_ui.spacing_mut().interact_size = egui::vec2(28.0, 24.0);
+    sz_ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+    let sz_resp = sz_ui.add(
+        egui::TextEdit::singleline(&mut sz_buf)
+            .frame(egui::Frame::NONE)
+            .desired_width(32.0)
+            .align(egui::Align2::CENTER_CENTER)
+            .font(egui::FontId::proportional(11.5))
+            .text_color(fg_normal),
+    );
+    if sz_resp.changed() {
+        let filtered: String = sz_buf.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+        sz_buf = filtered;
+        if let Ok(v) = sz_buf.parse::<f32>() {
+            *font_size_pt = v.clamp(10.0, 48.0);
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(sz_id, sz_buf.clone()));
+    } else if !sz_resp.has_focus() {
+        let synced = format!("{:.0}", font_size_pt.clamp(10.0, 48.0));
+        ui.ctx().data_mut(|d| d.insert_temp(sz_id, synced));
+    }
+    if icon_pill(ui, false, 24.0, "Increase font size", &|p, r, fg| {
+        let c = r.center();
+        let st = egui::Stroke::new(1.6, fg);
+        p.line_segment([egui::pos2(c.x - 4.5, c.y), egui::pos2(c.x + 4.5, c.y)], st);
+        p.line_segment([egui::pos2(c.x, c.y - 4.5), egui::pos2(c.x, c.y + 4.5)], st);
+    }) {
+        *font_size_pt = (*font_size_pt + 2.0).clamp(10.0, 48.0);
+    }
+
+    ui.separator();
+
+    // 3. Style toggles: Bold / Italic / Underline (vector-styled)
+    if icon_pill(ui, *bold, 24.0, "Bold", &|p, r, fg| {
+        p.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            "B",
+            egui::FontId::proportional(13.0),
+            fg,
+        );
+        p.text(
+            r.center() + egui::vec2(0.55, 0.0),
+            egui::Align2::CENTER_CENTER,
+            "B",
+            egui::FontId::proportional(13.0),
+            fg,
+        );
+    }) {
+        *bold = !*bold;
+    }
+    if icon_pill(ui, *italic, 24.0, "Italic", &|p, r, fg| {
+        let c = r.center();
+        let st = egui::Stroke::new(1.5, fg);
+        p.line_segment([egui::pos2(c.x - 1.5, c.y - 5.0), egui::pos2(c.x + 3.5, c.y - 5.0)], st);
+        p.line_segment([egui::pos2(c.x + 1.0, c.y - 5.0), egui::pos2(c.x - 1.0, c.y + 5.0)], st);
+        p.line_segment([egui::pos2(c.x - 3.5, c.y + 5.0), egui::pos2(c.x + 1.5, c.y + 5.0)], st);
+    }) {
+        *italic = !*italic;
+    }
+    if icon_pill(ui, *underline, 24.0, "Underline", &|p, r, fg| {
+        let c = r.center();
+        let st = egui::Stroke::new(1.4, fg);
+        p.line_segment([egui::pos2(c.x - 3.5, c.y - 5.0), egui::pos2(c.x - 3.5, c.y - 0.2)], st);
+        p.line_segment([egui::pos2(c.x + 3.5, c.y - 5.0), egui::pos2(c.x + 3.5, c.y - 0.2)], st);
+        p.line_segment([egui::pos2(c.x - 3.5, c.y - 0.2), egui::pos2(c.x - 1.5, c.y + 2.2)], st);
+        p.line_segment([egui::pos2(c.x - 1.5, c.y + 2.2), egui::pos2(c.x + 1.5, c.y + 2.2)], st);
+        p.line_segment([egui::pos2(c.x + 1.5, c.y + 2.2), egui::pos2(c.x + 3.5, c.y - 0.2)], st);
+        p.line_segment([egui::pos2(c.x - 5.0, c.y + 5.0), egui::pos2(c.x + 5.0, c.y + 5.0)], st);
+    }) {
+        *underline = !*underline;
+    }
+
+    ui.separator();
+
+    // 4. Alignment: Left / Center / Right (vector line icons)
+    for (al, tip) in [
+        (TextAlign::Left, "Align Left"),
+        (TextAlign::Center, "Align Center"),
+        (TextAlign::Right, "Align Right"),
+    ] {
+        if icon_pill(ui, *align == al, 24.0, tip, &|p, r, fg| {
+            let c = r.center();
+            let st = egui::Stroke::new(1.4, fg);
+            let lens = [11.0_f32, 7.0, 11.0, 8.0];
+            for (i, len) in lens.iter().enumerate() {
+                let y = c.y - 4.5 + i as f32 * 3.0;
+                let (x0, x1) = match al {
+                    TextAlign::Left => (c.x - 5.5, c.x - 5.5 + len),
+                    TextAlign::Center => (c.x - len * 0.5, c.x + len * 0.5),
+                    TextAlign::Right => (c.x + 5.5 - len, c.x + 5.5),
+                };
+                p.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], st);
+            }
+        }) {
+            *align = al;
+        }
+    }
+
+    ui.separator();
+
+    // 5. List style: None / Bullet / Numbered / Checklist (vector icons)
+    for (ls, tip) in [
+        (ListStyle::None, "No List"),
+        (ListStyle::Bulleted, "Bulleted List"),
+        (ListStyle::Numbered, "Numbered List"),
+        (ListStyle::Checklist, "Checklist"),
+    ] {
+        if icon_pill(ui, *list_style == ls, 24.0, tip, &|p, r, fg| {
+            let c = r.center();
+            let st = egui::Stroke::new(1.3, fg);
+            match ls {
+                ListStyle::None => {
+                    for i in 0..3 {
+                        let y = c.y - 3.5 + i as f32 * 3.5;
+                        p.line_segment([egui::pos2(c.x - 5.5, y), egui::pos2(c.x + 5.5, y)], st);
+                    }
+                }
+                ListStyle::Bulleted => {
+                    for i in 0..3 {
+                        let y = c.y - 3.5 + i as f32 * 3.5;
+                        p.circle_filled(egui::pos2(c.x - 4.5, y), 1.25, fg);
+                        p.line_segment([egui::pos2(c.x - 1.5, y), egui::pos2(c.x + 5.5, y)], st);
+                    }
+                }
+                ListStyle::Numbered => {
+                    for i in 0..3 {
+                        let y = c.y - 3.5 + i as f32 * 3.5;
+                        let n = ["1", "2", "3"][i];
+                        p.text(
+                            egui::pos2(c.x - 4.6, y),
+                            egui::Align2::CENTER_CENTER,
+                            n,
+                            egui::FontId::proportional(6.5),
+                            fg,
+                        );
+                        p.line_segment([egui::pos2(c.x - 1.2, y), egui::pos2(c.x + 5.5, y)], st);
+                    }
+                }
+                ListStyle::Checklist => {
+                    let b1 = egui::Rect::from_center_size(egui::pos2(c.x - 4.2, c.y - 2.6), egui::vec2(4.2, 4.2));
+                    let b2 = egui::Rect::from_center_size(egui::pos2(c.x - 4.2, c.y + 2.8), egui::vec2(4.2, 4.2));
+                    p.rect_stroke(b1, 0.8, st, egui::StrokeKind::Inside);
+                    p.rect_stroke(b2, 0.8, st, egui::StrokeKind::Inside);
+                    p.line_segment([egui::pos2(b1.min.x + 0.9, b1.center().y), egui::pos2(b1.center().x - 0.1, b1.max.y - 1.0)], egui::Stroke::new(1.1, fg));
+                    p.line_segment([egui::pos2(b1.center().x - 0.1, b1.max.y - 1.0), egui::pos2(b1.max.x - 0.7, b1.min.y + 0.9)], egui::Stroke::new(1.1, fg));
+                    p.line_segment([egui::pos2(c.x - 0.5, c.y - 2.6), egui::pos2(c.x + 5.5, c.y - 2.6)], st);
+                    p.line_segment([egui::pos2(c.x - 0.5, c.y + 2.8), egui::pos2(c.x + 5.5, c.y + 2.8)], st);
+                }
+            }
+        }) && *list_style != ls {
+            *list_style = ls;
+            list_changed = true;
+        }
+    }
+
+    ui.separator();
+
+    // 6. Text color swatches + clear/default
+    let default_swatch = if dark {
+        egui::Color32::from_rgb(235, 238, 245)
+    } else {
+        egui::Color32::from_rgb(20, 23, 28)
+    };
+    let text_swatches: [(Option<ColorRgba>, egui::Color32, &str); 7] = [
+        (None, default_swatch, "Default text color"),
+        (Some(ColorRgba::from_rgba8(20, 23, 28, 255)), egui::Color32::from_rgb(20, 23, 28), "Black"),
+        (Some(ColorRgba::from_rgba8(220, 38, 38, 255)), egui::Color32::from_rgb(220, 38, 38), "Red"),
+        (Some(ColorRgba::from_rgba8(37, 99, 235, 255)), egui::Color32::from_rgb(37, 99, 235), "Blue"),
+        (Some(ColorRgba::from_rgba8(22, 163, 74, 255)), egui::Color32::from_rgb(22, 163, 74), "Green"),
+        (Some(ColorRgba::from_rgba8(217, 119, 6, 255)), egui::Color32::from_rgb(217, 119, 6), "Amber"),
+        (Some(ColorRgba::from_rgba8(147, 51, 234, 255)), egui::Color32::from_rgb(147, 51, 234), "Purple"),
+    ];
+    for (opt, col32, tip) in text_swatches {
+        let is_sel = match (*color, opt) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.to_rgba8()[..3] == b.to_rgba8()[..3],
+            _ => false,
+        };
+        let (sr, sresp) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::click());
+        if opt.is_none() {
+            ui.painter().circle_stroke(sr.center(), 6.5, egui::Stroke::new(1.2, fg_normal));
+            ui.painter().line_segment(
+                [
+                    egui::pos2(sr.center().x - 4.5, sr.center().y + 4.5),
+                    egui::pos2(sr.center().x + 4.5, sr.center().y - 4.5),
+                ],
+                egui::Stroke::new(1.2, fg_normal),
+            );
+        } else {
+            ui.painter().circle_filled(sr.center(), 6.5, col32);
+        }
+        if is_sel {
+            ui.painter().circle_stroke(sr.center(), 8.2, egui::Stroke::new(1.5, ring_col));
+        }
+        if sresp.on_hover_text(tip).clicked() {
+            *color = opt;
+        }
+    }
+
+    ui.separator();
+
+    // 7. Highlight swatches: None, Yellow, Green, Blue, Pink
+    let hl_swatches: [(Option<ColorRgba>, egui::Color32, &str); 5] = [
+        (None, egui::Color32::TRANSPARENT, "No highlight"),
+        (Some(ColorRgba::from_rgba8(254, 240, 138, 180)), egui::Color32::from_rgb(254, 240, 138), "Yellow highlight"),
+        (Some(ColorRgba::from_rgba8(187, 247, 208, 180)), egui::Color32::from_rgb(187, 247, 208), "Green highlight"),
+        (Some(ColorRgba::from_rgba8(191, 219, 254, 180)), egui::Color32::from_rgb(191, 219, 254), "Blue highlight"),
+        (Some(ColorRgba::from_rgba8(251, 207, 232, 180)), egui::Color32::from_rgb(251, 207, 232), "Pink highlight"),
+    ];
+    for (opt, col32, tip) in hl_swatches {
+        let is_sel = match (*highlight, opt) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.to_rgba8()[..3] == b.to_rgba8()[..3],
+            _ => false,
+        };
+        let (sr, sresp) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::click());
+        let box_r = egui::Rect::from_center_size(sr.center(), egui::vec2(13.0, 13.0));
+        if opt.is_none() {
+            ui.painter().rect_stroke(box_r, 3.0, egui::Stroke::new(1.1, fg_normal), egui::StrokeKind::Inside);
+            ui.painter().line_segment(
+                [box_r.left_bottom(), box_r.right_top()],
+                egui::Stroke::new(1.1, fg_normal),
+            );
+        } else {
+            ui.painter().rect_filled(box_r, 3.0, col32);
+        }
+        if is_sel {
+            ui.painter().rect_stroke(box_r.expand(1.5), 4.0, egui::Stroke::new(1.5, ring_col), egui::StrokeKind::Outside);
+        }
+        if sresp.on_hover_text(tip).clicked() {
+            *highlight = opt;
+        }
+    }
+
+    list_changed
+}
+
 pub fn build_phase3_ui(
     ctx: &egui::Context,
     workspace: &mut SplitWorkspace,
@@ -4735,6 +2261,192 @@ pub fn build_phase3_ui(
     apply_tablet_theme(ctx, ui_state.dark_mode);
     if ui_state.screen == AppScreen::Library {
         render_library_screen(ctx, ui_state);
+        let note_drag_id = egui::Id::unique("lib_note_drag");
+        let active_drag: Option<(NoteId, String, f64, bool)> =
+            ctx.data(|d| d.get_temp(note_drag_id).unwrap_or(None));
+        if let Some((drag_id, drag_title, t0, lifted)) = active_drag {
+            let pointer_down = ctx.input(|i| i.pointer.any_down());
+            let pos_opt = ctx
+                .pointer_latest_pos()
+                .or_else(|| ctx.input(|i| i.pointer.interact_pos()));
+            let subj_rects: Vec<(i64, egui::Rect)> = ctx
+                .data(|d| d.get_temp(egui::Id::unique("lib_subj_rects")).unwrap_or_default());
+            let last_hov_id = egui::Id::unique("lib_note_drag_last_subj");
+            let mut hovered_subj = pos_opt.and_then(|p| {
+                subj_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(p))
+                    .map(|(id, r)| (*id, *r))
+            });
+            if lifted {
+                if let Some((sid, _)) = hovered_subj {
+                    ctx.data_mut(|d| d.insert_temp::<Option<i64>>(last_hov_id, Some(sid)));
+                } else if pointer_down && pos_opt.is_some() {
+                    ctx.data_mut(|d| d.insert_temp::<Option<i64>>(last_hov_id, None));
+                } else if !pointer_down {
+                    if let Some(sid) = ctx.data(|d| d.get_temp::<Option<i64>>(last_hov_id).unwrap_or(None)) {
+                        if let Some((_, r)) = subj_rects.iter().find(|(id, _)| *id == sid) {
+                            hovered_subj = Some((sid, *r));
+                        }
+                    }
+                }
+            }
+            if lifted {
+                let now = ctx.input(|i| i.time);
+                let lift_t = ((now - (t0 + 0.38)) / 0.16).clamp(0.0, 1.0) as f32;
+                let lift_ease = 1.0 - (1.0 - lift_t).powi(3);
+                if lift_t < 1.0 {
+                    ctx.request_repaint();
+                }
+                let fg = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("lib_note_drag_fg"),
+                ));
+                if let Some((_, target_r)) = hovered_subj {
+                    fg.rect_stroke(
+                        target_r,
+                        8.0,
+                        egui::Stroke::new(2.2, egui::Color32::from_rgb(56, 148, 255)),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+                if let Some(p) = pos_opt {
+                    let s = 1.0 + 0.06 * lift_ease;
+                    let sz = egui::vec2(148.0 * s, 44.0 * s);
+                    let card_r = egui::Rect::from_center_size(
+                        p + egui::vec2(0.0, -8.0 * lift_ease),
+                        sz,
+                    );
+                    let shadow_r = card_r.translate(egui::vec2(0.0, 8.0 * lift_ease));
+                    fg.rect_filled(
+                        shadow_r,
+                        10.0,
+                        egui::Color32::from_rgba_unmultiplied(0, 0, 0, (90.0 * lift_ease) as u8),
+                    );
+                    let bg = if ui_state.dark_mode {
+                        egui::Color32::from_rgba_unmultiplied(36, 42, 54, 245)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 248)
+                    };
+                    let fg_col = if ui_state.dark_mode {
+                        egui::Color32::from_rgb(236, 240, 248)
+                    } else {
+                        egui::Color32::from_rgb(24, 30, 42)
+                    };
+                    fg.rect_filled(card_r, 10.0, bg);
+                    fg.rect_stroke(
+                        card_r,
+                        10.0,
+                        egui::Stroke::new(1.8, egui::Color32::from_rgb(56, 148, 255)),
+                        egui::StrokeKind::Inside,
+                    );
+                    fg.with_clip_rect(card_r.shrink(6.0)).text(
+                        card_r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &drag_title,
+                        egui::FontId::proportional(13.0),
+                        fg_col,
+                    );
+                }
+            }
+            if !pointer_down {
+                if lifted {
+                    if let Some((target_subj_id, _)) = hovered_subj {
+                        ui_state.pending_move_note = Some((drag_id, Some(target_subj_id)));
+                    }
+                }
+                ctx.data_mut(|d| {
+                    d.insert_temp::<Option<(NoteId, String, f64, bool)>>(note_drag_id, None);
+                    d.insert_temp::<Option<i64>>(last_hov_id, None);
+                });
+            }
+        }
+        // Smooth floating lifted card animation when dragging a Subject or Divider
+        let drag_label_and_color: Option<(String, egui::Color32)> =
+            if let Some((sid, _, _)) = ui_state.library_drag_subject {
+                ui_state
+                    .cached_subjects
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .map(|s| {
+                        let [sr, sg, sb, _] = ColorRgba::from_hex(&s.color_hex)
+                            .map(|c| c.to_rgba8())
+                            .unwrap_or([56, 148, 255, 255]);
+                        (s.name.clone(), egui::Color32::from_rgb(sr, sg, sb))
+                    })
+            } else if let Some((did, _)) = ui_state.library_drag_divider {
+                ui_state
+                    .cached_dividers
+                    .iter()
+                    .find(|d| d.id == did)
+                    .map(|d| (d.name.clone(), egui::Color32::from_rgb(56, 148, 255)))
+            } else {
+                None
+            };
+        let sd_t0_id = egui::Id::unique("lib_sd_drag_t0");
+        if let Some((label, accent)) = drag_label_and_color {
+            if !ctx.input(|i| i.pointer.any_down()) {
+                ui_state.library_drag_subject = None;
+                ui_state.library_drag_divider = None;
+                ctx.data_mut(|d| d.insert_temp::<Option<f64>>(sd_t0_id, None));
+            } else {
+            let now = ctx.input(|i| i.time);
+            let t0: f64 = ctx
+                .data(|d| d.get_temp::<Option<f64>>(sd_t0_id).unwrap_or(None))
+                .unwrap_or(now);
+            ctx.data_mut(|d| d.insert_temp::<Option<f64>>(sd_t0_id, Some(t0)));
+            let lift_t = ((now - t0) / 0.14).clamp(0.0, 1.0) as f32;
+            let lift_ease = 1.0 - (1.0 - lift_t).powi(3);
+            if lift_t < 1.0 {
+                ctx.request_repaint();
+            }
+            if let Some(p) = ctx
+                .pointer_latest_pos()
+                .or_else(|| ctx.input(|i| i.pointer.interact_pos()))
+            {
+                let fg = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::unique("lib_sd_drag_fg"),
+                ));
+                let s = 1.0 + 0.05 * lift_ease;
+                let sz = egui::vec2(180.0 * s, 34.0 * s);
+                let card_r =
+                    egui::Rect::from_center_size(p + egui::vec2(0.0, -6.0 * lift_ease), sz);
+                let shadow_r = card_r.translate(egui::vec2(0.0, 8.0 * lift_ease));
+                fg.rect_filled(
+                    shadow_r,
+                    8.0,
+                    egui::Color32::from_rgba_unmultiplied(0, 0, 0, (90.0 * lift_ease) as u8),
+                );
+                let bg = if ui_state.dark_mode {
+                    egui::Color32::from_rgba_unmultiplied(36, 42, 54, 245)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 248)
+                };
+                let fg_col = if ui_state.dark_mode {
+                    egui::Color32::from_rgb(236, 240, 248)
+                } else {
+                    egui::Color32::from_rgb(24, 30, 42)
+                };
+                fg.rect_filled(card_r, 8.0, bg);
+                fg.rect_stroke(
+                    card_r,
+                    8.0,
+                    egui::Stroke::new(1.8, accent),
+                    egui::StrokeKind::Inside,
+                );
+                fg.with_clip_rect(card_r.shrink(8.0)).text(
+                    egui::pos2(card_r.left() + 10.0, card_r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &label,
+                    egui::FontId::proportional(13.0),
+                    fg_col,
+                );
+            }
+            }
+        } else {
+            ctx.data_mut(|d| d.insert_temp::<Option<f64>>(sd_t0_id, None));
+        }
         return;
     }
     let frame = toolbar_frame(ui_state.dark_mode);
@@ -4872,6 +2584,17 @@ pub fn build_phase3_ui(
                                         egui::Color32::from_rgb(28, 34, 46)
                                     }),
                             );
+                            if title_resp.has_focus()
+                                && ctx.input(|i| {
+                                    i.pointer.any_pressed()
+                                        && i.pointer
+                                            .interact_pos()
+                                            .map(|p| !title_resp.rect.contains(p))
+                                            .unwrap_or(true)
+                                })
+                            {
+                                title_resp.surrender_focus();
+                            }
                             if title_resp.lost_focus() {
                                 ui_state.pending_save_now = true;
                             }
@@ -5065,9 +2788,74 @@ pub fn build_phase3_ui(
                         );
                         ui.painter().rect_filled(sep_rect, 0.0, line_col);
 
-                        // Row 2: Slim Contextual Active-Tool Strip ONLY
+                        // Row 2: Slim Contextual Active-Tool Strip (or Text Editing Suite when typing)
+                        let card_selected = controller.document.obsidian_canvas
+                            && controller.selected_canvas_node.is_some_and(|nid| {
+                                controller.document.canvas_board.nodes.iter().any(|n| {
+                                    n.id == nid && matches!(n.kind, CanvasNodeKind::Card { .. })
+                                })
+                            });
+                        let show_text_suite =
+                            controller.selected_text_box.is_some() || card_selected;
+
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
+                            if show_text_suite {
+                                if let Some((p_idx, tb_id)) = controller.selected_text_box {
+                                    if let Some(page) = controller.document.pages.get_mut(p_idx) {
+                                        if let Some(tb) =
+                                            page.text_boxes.iter_mut().find(|t| t.id == tb_id)
+                                        {
+                                            let mut color_opt = Some(tb.color);
+                                            let list_changed = render_text_editing_suite(
+                                                ui,
+                                                dark,
+                                                &mut tb.font_family,
+                                                &mut tb.font_size_pt,
+                                                &mut tb.bold,
+                                                &mut tb.italic,
+                                                &mut tb.underline,
+                                                &mut tb.align,
+                                                &mut tb.list_style,
+                                                &mut color_opt,
+                                                &mut tb.highlight,
+                                            );
+                                            tb.color = color_opt.unwrap_or(if dark {
+                                                ColorRgba::from_rgba8(235, 238, 245, 255)
+                                            } else {
+                                                ColorRgba::BLACK
+                                            });
+                                            if list_changed {
+                                                tb.sync_checklist_len();
+                                            }
+                                        }
+                                    }
+                                } else if let Some(nid) = controller.selected_canvas_node {
+                                    if let Some(node) = controller
+                                        .document
+                                        .canvas_board
+                                        .nodes
+                                        .iter_mut()
+                                        .find(|n| n.id == nid)
+                                    {
+                                        if let CanvasNodeKind::Card { style, .. } = &mut node.kind {
+                                            render_text_editing_suite(
+                                                ui,
+                                                dark,
+                                                &mut style.font_family,
+                                                &mut style.font_size_pt,
+                                                &mut style.bold,
+                                                &mut style.italic,
+                                                &mut style.underline,
+                                                &mut style.align,
+                                                &mut style.list_style,
+                                                &mut style.color,
+                                                &mut style.highlight,
+                                            );
+                                        }
+                                    }
+                                }
+                            } else {
                             match controller.active_tool {
                                 ActiveTool::Pen => {
                                     if ui
@@ -5136,15 +2924,70 @@ pub fn build_phase3_ui(
                                         )
                                         .text("pt"),
                                     );
-                                    if controller.pen_style.note_brush {
-                                        ui.add(
-                                            egui::Slider::new(
-                                                &mut controller.note_brush_smoothing,
-                                                0..=100,
-                                            )
-                                            .text("Smooth"),
+                                    let now = ctx.input(|i| i.time);
+                                    let cur_sz = controller.pen_style.width_pt;
+                                    for idx in 0..4 {
+                                        let fav_sz = ui_state.favorite_sizes[idx];
+                                        let is_cur = (fav_sz - cur_sz).abs() < 0.15;
+                                        let lbl = if (fav_sz - fav_sz.round()).abs() < 0.05 {
+                                            format!("{:.0}", fav_sz)
+                                        } else {
+                                            format!("{:.1}", fav_sz)
+                                        };
+                                        let (sr, sresp) = ui.allocate_exact_size(
+                                            egui::vec2(30.0, 22.0),
+                                            egui::Sense::click_and_drag(),
                                         );
-                                    } else {
+                                        let bg = if is_cur {
+                                            egui::Color32::from_rgb(52, 138, 248)
+                                        } else if dark {
+                                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+                                        } else {
+                                            egui::Color32::from_rgba_unmultiplied(15, 23, 42, 16)
+                                        };
+                                        let fg = if is_cur {
+                                            egui::Color32::WHITE
+                                        } else if dark {
+                                            egui::Color32::from_rgb(226, 232, 240)
+                                        } else {
+                                            egui::Color32::from_rgb(30, 41, 59)
+                                        };
+                                        ui.painter().rect_filled(sr, 6.0, bg);
+                                        ui.painter().text(
+                                            sr.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            lbl,
+                                            egui::FontId::proportional(11.0),
+                                            fg,
+                                        );
+                                        let hold_id = egui::Id::unique(("fav_size_hold", idx));
+                                        let mut hold: Option<(f64, bool)> =
+                                            ctx.data(|d| d.get_temp(hold_id).unwrap_or(None));
+                                        if sresp.is_pointer_button_down_on() {
+                                            let (t0, fired) = hold.get_or_insert((now, false));
+                                            if !*fired && now - *t0 >= 0.55 {
+                                                ui_state.favorite_sizes[idx] = cur_sz;
+                                                *fired = true;
+                                            } else if !*fired {
+                                                ctx.request_repaint();
+                                            }
+                                            ctx.data_mut(|d| d.insert_temp(hold_id, hold));
+                                        } else {
+                                            let was_fired = hold.map(|(_, f)| f).unwrap_or(false);
+                                            if hold.is_some() {
+                                                ctx.data_mut(|d| {
+                                                    d.insert_temp::<Option<(f64, bool)>>(
+                                                        hold_id, None,
+                                                    )
+                                                });
+                                            }
+                                            if sresp.clicked() && !was_fired {
+                                                controller.pen_style.width_pt = fav_sz;
+                                            }
+                                        }
+                                        sresp.on_hover_text("Tap to use · Long-press to save size");
+                                    }
+                                    if !controller.pen_style.note_brush {
                                         ui.add(
                                             egui::Slider::new(&mut controller.smoothing, 0..=100)
                                                 .text("Smooth"),
@@ -5178,20 +3021,10 @@ pub fn build_phase3_ui(
                                         )
                                         .text("pt"),
                                     );
-                                    if controller.pen_style.note_brush {
-                                        ui.add(
-                                            egui::Slider::new(
-                                                &mut controller.note_brush_smoothing,
-                                                0..=100,
-                                            )
+                                    ui.add(
+                                        egui::Slider::new(&mut controller.smoothing, 0..=100)
                                             .text("Smooth"),
-                                        );
-                                    } else {
-                                        ui.add(
-                                            egui::Slider::new(&mut controller.smoothing, 0..=100)
-                                                .text("Smooth"),
-                                        );
-                                    }
+                                    );
                                 }
                                 ActiveTool::Highlighter => {
                                     ui.add(
@@ -5547,6 +3380,7 @@ pub fn build_phase3_ui(
                                         controller.laser.custom_rgb = Some(custom);
                                     }
                                 }
+                            }
                             }
 
                             if controller.document.obsidian_canvas {
@@ -6114,6 +3948,7 @@ pub fn build_phase3_ui(
                         style.color =
                             ColorRgba::from_rgba8(rgb[0], rgb[1], rgb[2], 255).with_alpha(a);
                         ui_state.hex_input = style.color.to_hex();
+                        ui_state.push_recent_color(style.color);
                     }
                     ui.horizontal(|ui| {
                         ui.label("Hex:");
@@ -6374,14 +4209,12 @@ pub fn build_phase3_ui(
                                 if controller.document.recordings.is_empty() {
                                     ui.weak("No recordings yet. Tap New Rec.");
                                 } else {
-                                    for (idx, rec) in
-                                        controller.document.recordings.iter().enumerate()
-                                    {
+                                    for rec in &controller.document.recordings {
                                         let sel =
                                             ui_state.audio_selected_recording == Some(rec.id);
                                         let confirming =
                                             ui_state.confirm_delete_rec_id == Some(rec.id);
-                                        ui.push_id(idx, |ui| {
+                                        ui.push_id(rec.id.0, |ui| {
                                             ui.horizontal(|ui| {
                                                 if confirming {
                                                     ui.colored_label(
@@ -6503,10 +4336,13 @@ pub fn build_phase3_ui(
                                                                 Some(seg.text.clone());
                                                             ui_state.transcript_copied_until =
                                                                 now_s + 2.0;
+                                                        } else if !*fired {
+                                                            ctx.request_repaint();
                                                         }
                                                     }
                                                     slot => {
                                                         *slot = Some((idx, now_s, false));
+                                                        ctx.request_repaint();
                                                     }
                                                 }
                                             }
@@ -6532,10 +4368,13 @@ pub fn build_phase3_ui(
                                                         ui_state.pending_copy_text = Some(partial);
                                                         ui_state.transcript_copied_until =
                                                             now_s + 2.0;
+                                                    } else if !*fired {
+                                                        ctx.request_repaint();
                                                     }
                                                 }
                                                 slot => {
                                                     *slot = Some((p_idx, now_s, false));
+                                                    ctx.request_repaint();
                                                 }
                                             }
                                         }
@@ -6568,11 +4407,14 @@ pub fn build_phase3_ui(
                                                                     Some(seg.text.clone());
                                                                 ui_state.transcript_copied_until =
                                                                     now_s + 2.0;
+                                                            } else if !*fired {
+                                                                ctx.request_repaint();
                                                             }
                                                             suppressed = *fired;
                                                         }
                                                         slot => {
                                                             *slot = Some((idx, now_s, false));
+                                                            ctx.request_repaint();
                                                         }
                                                     }
                                                 } else if let Some((id, _, fired)) =

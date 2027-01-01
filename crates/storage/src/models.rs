@@ -137,7 +137,7 @@ impl ThumbnailSummary {
                 let min_y = cy - height * 0.5;
 
                 let mut polylines = Vec::new();
-                for edge in &doc.canvas_board.edges {
+                for edge in doc.canvas_board.edges.iter().take(64) {
                     if let (Some(from_n), Some(to_n)) = (
                         doc.canvas_board.node(edge.from_node),
                         doc.canvas_board.node(edge.to_node),
@@ -150,11 +150,11 @@ impl ThumbnailSummary {
                         ));
                     }
                 }
-                let mut canvas_cards = Vec::with_capacity(doc.canvas_board.nodes.len());
-                for node in &doc.canvas_board.nodes {
+                let mut canvas_cards = Vec::with_capacity(doc.canvas_board.nodes.len().min(64));
+                for node in doc.canvas_board.nodes.iter().take(64) {
                     let r = node.rect;
                     let (title, body, is_group) = match &node.kind {
-                        core_model::CanvasNodeKind::Card { title, body } => {
+                        core_model::CanvasNodeKind::Card { title, body, .. } => {
                             let t: String = title.chars().take(40).collect();
                             let b: String = body.chars().take(120).collect();
                             (t, b, false)
@@ -249,6 +249,10 @@ impl ThumbnailSummary {
 pub struct UserPreferences {
     #[serde(default)]
     pub recent_colors: Vec<ColorRgba>,
+    #[serde(default)]
+    pub favorite_colors: Vec<ColorRgba>,
+    #[serde(default)]
+    pub favorite_sizes: Vec<f32>,
     #[serde(default = "default_note_smooth")]
     pub note_brush_smoothing: u8,
     #[serde(default = "default_note_width")]

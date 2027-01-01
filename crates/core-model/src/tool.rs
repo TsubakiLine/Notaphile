@@ -195,6 +195,10 @@ impl FavoritesTray {
 
     /// Pins a custom tool style into the favorites tray and returns its new preset ID.
     pub fn pin_preset(&mut self, style: StrokeStyle) -> u64 {
+        const MAX_FAVORITE_PRESETS: usize = 16;
+        if self.presets.len() >= MAX_FAVORITE_PRESETS {
+            self.presets.remove(0);
+        }
         let id = self.next_id;
         self.next_id += 1;
         let kind = match style.tool {

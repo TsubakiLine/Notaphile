@@ -99,7 +99,8 @@ impl SplitWorkspace {
         if matches!(
             sample.action,
             PointerAction::Down | PointerAction::PointerDown | PointerAction::HoverEnter
-        ) {
+        ) && !self.active().has_active_interaction()
+        {
             self.active_pane = if sample.x_px >= right_r.min_x {
                 PaneId::Secondary
             } else {

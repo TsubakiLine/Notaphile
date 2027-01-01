@@ -57,6 +57,9 @@ impl GestureRecognizer {
     ) -> Option<GestureAction> {
         match sample.action {
             PointerAction::Down | PointerAction::PointerDown => {
+                if sample.action == PointerAction::Down {
+                    self.reset();
+                }
                 if self.contacts.is_empty() {
                     self.cluster_start_us = Some(sample.timestamp_us);
                     self.max_simultaneous_fingers = 0;
@@ -150,10 +153,7 @@ impl GestureRecognizer {
                 None
             }
             PointerAction::Cancel => {
-                self.contacts.remove(&sample.pointer_id);
-                if self.contacts.is_empty() {
-                    self.reset();
-                }
+                self.reset();
                 None
             }
             _ => None,

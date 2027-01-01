@@ -45,6 +45,7 @@ impl LibraryStore {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS dividers (
@@ -165,7 +166,7 @@ impl LibraryStore {
         self.conn
             .execute(
                 "UPDATE dividers SET name = ?1 WHERE id = ?2",
-                params![name, id],
+                params![name.trim(), id],
             )
             .map_err(|e| format!("rename divider failed: {e}"))?;
         Ok(())
@@ -175,7 +176,7 @@ impl LibraryStore {
         self.conn
             .execute(
                 "UPDATE subjects SET name = ?1 WHERE id = ?2",
-                params![name, id],
+                params![name.trim(), id],
             )
             .map_err(|e| format!("rename subject failed: {e}"))?;
         Ok(())
@@ -414,6 +415,13 @@ impl LibraryStore {
 
     /// Permanently purges notes trashed longer than `TRASH_RETENTION_MS` (30 days).
     pub fn purge_expired_trash(&self, now_ms: i64) -> Result<usize, String> {
+        self.purge_expired_trash_returning_ids(now_ms)
+            .map(|ids| ids.len())
+    }
+
+    /// Permanently purges notes trashed longer than `TRASH_RETENTION_MS` (30 days)
+    /// and returns the purged `NoteId`s so callers can clean up associated WAV/PDF files.
+    pub fn purge_expired_trash_returning_ids(&self, now_ms: i64) -> Result<Vec<NoteId>, String> {
         let cutoff = now_ms - TRASH_RETENTION_MS;
         let mut stmt = self
             .conn
@@ -429,7 +437,7 @@ impl LibraryStore {
         for id in &ids {
             self.purge_note(*id)?;
         }
-        Ok(ids.len())
+        Ok(ids)
     }
 
     /// Queries notes with folder filter, sort order, and instant substring search across
@@ -452,7 +460,8 @@ impl LibraryStore {
             (_, SortOrder::CreatedDesc) => "n.created_at_ms DESC",
             (_, SortOrder::NameAsc) => "LOWER(n.title) ASC, n.modified_at_ms DESC",
         };
-        let limit_clause = if filter == LibraryFilter::Recent {
+        let q_lower = search_query.trim().to_lowercase();
+        let limit_clause = if filter == LibraryFilter::Recent && q_lower.is_empty() {
             "LIMIT 20"
         } else {
             ""
@@ -478,7 +487,6 @@ impl LibraryStore {
             .prepare(&sql)
             .map_err(|e| format!("prepare query_notes failed: {e}"))?;
 
-        let q_lower = search_query.trim().to_lowercase();
         let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(NoteRecord, String)> {
             let rec = NoteRecord {
                 note_id: NoteId(row.get::<_, i64>(0)? as u64),
@@ -511,7 +519,7 @@ impl LibraryStore {
                 .collect(),
         };
 
-        let results = mapped
+        let mut results: Vec<NoteRecord> = mapped
             .into_iter()
             .filter(|(rec, subj_name)| {
                 if q_lower.is_empty() {
@@ -520,10 +528,15 @@ impl LibraryStore {
                 rec.title.to_lowercase().contains(&q_lower)
                     || subj_name.to_lowercase().contains(&q_lower)
                     || rec.searchable_text.to_lowercase().contains(&q_lower)
-                    || (rec.bookmarked_pages > 0 && "bookmark".contains(&q_lower))
+                    || (rec.bookmarked_pages > 0
+                        && q_lower.len() >= 4
+                        && "bookmark".starts_with(&q_lower))
             })
             .map(|(rec, _)| rec)
             .collect();
+        if filter == LibraryFilter::Recent && !q_lower.is_empty() {
+            results.truncate(20);
+        }
 
         Ok(results)
     }
@@ -536,6 +549,32 @@ impl LibraryStore {
             })
             .unwrap_or(0)
             .max(0) as u64
+    }
+
+    pub fn delete_subject(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE notes SET subject_id = NULL WHERE subject_id = ?1",
+                rusqlite::params![id],
+            )
+            .map_err(|e| format!("unassign notes from subject failed: {e}"))?;
+        self.conn
+            .execute("DELETE FROM subjects WHERE id = ?1", rusqlite::params![id])
+            .map_err(|e| format!("delete_subject failed: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_divider(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE subjects SET divider_id = NULL WHERE divider_id = ?1",
+                rusqlite::params![id],
+            )
+            .map_err(|e| format!("unassign subjects from divider failed: {e}"))?;
+        self.conn
+            .execute("DELETE FROM dividers WHERE id = ?1", rusqlite::params![id])
+            .map_err(|e| format!("delete_divider failed: {e}"))?;
+        Ok(())
     }
 
     pub fn save_preferences(&self, prefs: &crate::models::UserPreferences) -> Result<(), String> {
@@ -587,7 +626,7 @@ fn collect_searchable_text(doc: &NoteDocument) -> String {
     }
     for node in &doc.canvas_board.nodes {
         match &node.kind {
-            core_model::CanvasNodeKind::Card { title, body } => {
+            core_model::CanvasNodeKind::Card { title, body, .. } => {
                 if !title.trim().is_empty() {
                     parts.push(title.trim().to_string());
                 }

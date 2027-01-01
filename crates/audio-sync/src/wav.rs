@@ -12,8 +12,9 @@ pub fn write_wav_i16(path: &Path, sample_rate_hz: u32, samples: &[f32]) -> Resul
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
+    let tmp_path = path.with_extension("wav.tmp");
     let mut writer =
-        hound::WavWriter::create(path, spec).map_err(|e| format!("create wav failed: {e}"))?;
+        hound::WavWriter::create(&tmp_path, spec).map_err(|e| format!("create wav failed: {e}"))?;
     for &s in samples {
         let clamped = s.clamp(-1.0, 1.0);
         let q = (clamped * i16::MAX as f32).round() as i16;
@@ -24,6 +25,7 @@ pub fn write_wav_i16(path: &Path, sample_rate_hz: u32, samples: &[f32]) -> Resul
     writer
         .finalize()
         .map_err(|e| format!("finalize wav failed: {e}"))?;
+    fs::rename(&tmp_path, path).map_err(|e| format!("rename wav tmp failed: {e}"))?;
     Ok(())
 }
 

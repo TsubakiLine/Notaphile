@@ -424,7 +424,7 @@ impl Stroke {
     /// Recomputes `bounds` from all current points and stroke width.
     pub fn recompute_bounds(&mut self) {
         self.bounds = Rect::empty();
-        let pad = self.style.width_pt * 1.1 + 1.5;
+        let pad = self.style.width_pt * 2.3 + 2.0;
         for pt in &self.points {
             self.bounds.expand_point(pt.x, pt.y, pad);
         }
@@ -432,7 +432,7 @@ impl Stroke {
 
     /// Appends a point and expands the stroke bounding box by its maximum half-width.
     pub fn push_point(&mut self, point: StrokePoint) {
-        let pad = self.style.width_pt * 1.1 + 1.5;
+        let pad = self.style.width_pt * 2.3 + 2.0;
         self.bounds.expand_point(point.x, point.y, pad);
         self.points.push(point);
     }

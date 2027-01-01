@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const MAX_QUEUED_SAMPLES: usize = 4096;
+const MAX_PICKED_IMAGES: usize = 8;
+const MAX_PICKED_PDFS: usize = 4;
 
 /// Decoded RGBA8 image (or animated GIF) returned from Android SAF photo picker.
 #[derive(Clone, Debug)]
@@ -78,6 +80,9 @@ impl SharedInputQueue {
 
     pub fn push_picked_image(&self, img: PickedImage) {
         if let Ok(mut guard) = self.picked_images.lock() {
+            if guard.len() >= MAX_PICKED_IMAGES {
+                guard.pop_front();
+            }
             guard.push_back(img);
         }
     }
@@ -92,6 +97,9 @@ impl SharedInputQueue {
 
     pub fn push_picked_pdf(&self, pdf: PickedPdf) {
         if let Ok(mut guard) = self.picked_pdfs.lock() {
+            if guard.len() >= MAX_PICKED_PDFS {
+                guard.pop_front();
+            }
             guard.push_back(pdf);
         }
     }

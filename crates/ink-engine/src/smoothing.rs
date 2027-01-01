@@ -514,10 +514,12 @@ pub fn binomial_rounding_filter(points: &[StrokePoint], passes: usize) -> Vec<St
     cur
 }
 
+pub const MAX_SUBDIVIDED_STROKE_POINTS: usize = 2048;
+
 /// Multi-stage Notability-grade rounding & curve-fitting pipeline for the Note Brush:
 /// distance decimation -> binomial rounding -> Chaikin corner-cutting -> midpoint quadratic Bézier -> pressure envelope.
 pub fn smooth_note_brush_points(points: &[StrokePoint], level: u8) -> Vec<StrokePoint> {
-    if points.len() < 3 {
+    if points.len() < 3 || points.len() >= MAX_SUBDIVIDED_STROKE_POINTS {
         return points.to_vec();
     }
     let t = (level.min(100) as f32) / 100.0;
@@ -533,9 +535,21 @@ pub fn smooth_note_brush_points(points: &[StrokePoint], level: u8) -> Vec<Stroke
         0
     };
     let rounded = binomial_rounding_filter(&decimated, round_passes);
-    let chaikin_passes = if level >= 50 { 2 } else if level >= 15 { 1 } else { 0 };
+    let chaikin_passes = if rounded.len() * 4 >= MAX_SUBDIVIDED_STROKE_POINTS {
+        0
+    } else if level >= 50 && rounded.len() * 8 < MAX_SUBDIVIDED_STROKE_POINTS {
+        2
+    } else if level >= 15 {
+        1
+    } else {
+        0
+    };
     let chaikined = chaikin_smooth(&rounded, chaikin_passes);
-    let mut subdivided = midpoint_quadratic_subdivide(&chaikined, 0.45);
+    let mut subdivided = if chaikined.len() >= MAX_SUBDIVIDED_STROKE_POINTS / 2 {
+        chaikined
+    } else {
+        midpoint_quadratic_subdivide(&chaikined, 0.45)
+    };
     smooth_pressure_envelope(&mut subdivided);
     subdivided
 }

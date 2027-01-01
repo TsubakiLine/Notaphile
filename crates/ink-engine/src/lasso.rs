@@ -196,14 +196,19 @@ pub fn select_in_freeform(
         bounds: Rect::empty(),
     };
 
+    let mut poly_bounds = Rect::empty();
+    for &(px, py) in poly {
+        poly_bounds.expand_point(px, py, 0.0);
+    }
+
     for s in &page.strokes {
-        if s.points.is_empty() {
+        if s.points.is_empty() || !s.bounds.intersects(&poly_bounds) {
             continue;
         }
         let inside_cnt = s
             .points
             .iter()
-            .filter(|p| point_in_polygon(p.x, p.y, poly))
+            .filter(|p| poly_bounds.contains_point(p.x, p.y) && point_in_polygon(p.x, p.y, poly))
             .count();
         if inside_cnt * 2 >= s.points.len() {
             sel.stroke_ids.push(s.id);

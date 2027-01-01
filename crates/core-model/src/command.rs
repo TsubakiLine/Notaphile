@@ -466,6 +466,7 @@ pub struct UndoStack {
     undo_stack: VecDeque<EditCommand>,
     redo_stack: VecDeque<EditCommand>,
     max_steps: usize,
+    revision: u64,
 }
 
 impl Default for UndoStack {
@@ -480,6 +481,7 @@ impl UndoStack {
             undo_stack: VecDeque::with_capacity(max_steps),
             redo_stack: VecDeque::with_capacity(max_steps),
             max_steps: max_steps.max(100),
+            revision: 0,
         }
     }
 
@@ -494,6 +496,7 @@ impl UndoStack {
             self.undo_stack.pop_front();
         }
         self.undo_stack.push_back(cmd);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn undo(&mut self, doc: &mut NoteDocument) -> bool {
@@ -505,6 +508,7 @@ impl UndoStack {
             self.redo_stack.pop_front();
         }
         self.redo_stack.push_back(cmd);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -517,7 +521,18 @@ impl UndoStack {
             self.undo_stack.pop_front();
         }
         self.undo_stack.push_back(cmd);
+        self.revision = self.revision.wrapping_add(1);
         true
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn clear(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.revision = 0;
     }
 
     pub fn can_undo(&self) -> bool {

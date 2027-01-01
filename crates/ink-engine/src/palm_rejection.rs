@@ -59,9 +59,17 @@ impl PalmRejectionState {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.stylus_in_contact = false;
+        self.active_stylus_pointer_id = None;
+        self.hover.active = false;
+        self.hover.side_button_held = false;
+        self.active_finger_ids.clear();
+    }
+
     pub fn classify(&mut self, sample: MotionSample) -> RoutingDecision {
         if sample.action.is_hover() {
-            if sample.tool_type.is_stylus() || sample.tool_type == ToolType::Unknown {
+            if sample.tool_type.is_stylus() {
                 self.last_stylus_us = Some(sample.timestamp_us);
                 match sample.action {
                     PointerAction::HoverEnter | PointerAction::HoverMove => {

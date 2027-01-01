@@ -134,7 +134,8 @@ mod android_oboe {
             }
 
             let speed = self.shared.speed().clamp(0.5, 2.5) as f64;
-            let mut pos = self.shared.playhead_frame();
+            let start_pos_bits = self.shared.playhead_frame_bits.load(Ordering::Relaxed);
+            let mut pos = f64::from_bits(start_pos_bits);
             let max_idx = pcm.len() - 1;
 
             for out_sample in audio_data.iter_mut() {
@@ -150,7 +151,15 @@ mod android_oboe {
                     pos += speed;
                 }
             }
-            self.shared.set_playhead_frame(pos.min(pcm.len() as f64));
+            if self.shared.playing.load(Ordering::Relaxed) {
+                let next_bits = pos.min(pcm.len() as f64).max(0.0).to_bits();
+                let _ = self.shared.playhead_frame_bits.compare_exchange(
+                    start_pos_bits,
+                    next_bits,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+            }
             DataCallbackResult::Continue
         }
     }
@@ -187,7 +196,9 @@ mod android_oboe {
                 .map_err(|e| format!("oboe open input stream failed: {e:?}"))?;
             let sr = stream.get_sample_rate().max(8_000) as u32;
             shared.recording_sample_rate.store(sr, Ordering::Relaxed);
-            let _ = stream.start();
+            if let Err(err) = stream.start() {
+                log::error!("oboe start input stream failed: {err:?}");
+            }
             self.input = Some(stream);
             Ok(sr)
         }
@@ -216,7 +227,9 @@ mod android_oboe {
                 .set_callback(OutputHandler { shared, pcm_cache })
                 .open_stream()
                 .map_err(|e| format!("oboe open output stream failed: {e:?}"))?;
-            let _ = stream.start();
+            if let Err(err) = stream.start() {
+                log::error!("oboe start output stream failed: {err:?}");
+            }
             self.output = Some(stream);
             Ok(())
         }
@@ -377,7 +390,14 @@ impl AudioSyncEngine {
 
         let duration_ms = ((samples.len() as u64) * 1000) / sr as u64;
         let file_name = format!("rec_{}.wav", rec_id.0);
-        write_wav_i16(&audio_dir.join(&file_name), sr, &samples)?;
+        if let Err(err) = write_wav_i16(&audio_dir.join(&file_name), sr, &samples) {
+            if let Ok(mut g) = self.shared.recording_samples.lock() {
+                *g = samples;
+            }
+            self.active_rec_id = Some(rec_id);
+            self.rec_status = RecordingStatus::Paused;
+            return Err(err);
+        }
         let waveform_peaks = compute_waveform_peaks(&samples, 160);
 
         let meta = AudioRecordingMeta {
@@ -502,6 +522,13 @@ impl AudioSyncEngine {
         self.shared
             .speed_bits
             .store(clamped.to_bits(), Ordering::Relaxed);
+        if let Some((idx, _)) = PLAYBACK_SPEEDS
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| ((*a - clamped).abs()).total_cmp(&(*b - clamped).abs()))
+        {
+            self.speed_index = idx;
+        }
     }
 
     pub fn cycle_speed(&mut self) -> f32 {

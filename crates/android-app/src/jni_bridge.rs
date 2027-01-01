@@ -115,10 +115,13 @@ pub fn start_live_stt(app: &AndroidApp) {
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                let activity = JObject::from_raw(act_ptr);
-                let _ = env.call_method(&activity, "startLiveSpeechRecognition", "()V", &[]);
-                clear_jni_exception(&mut env);
-                std::mem::forget(activity);
+                let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                    let activity = JObject::from_raw(act_ptr);
+                    let _ = env.call_method(&activity, "startLiveSpeechRecognition", "()V", &[]);
+                    clear_jni_exception(env);
+                    std::mem::forget(activity);
+                    Ok(())
+                });
             }
         }
     }
@@ -137,19 +140,22 @@ pub fn push_stt_pcm_chunk(app: &AndroidApp, pcm16_le: &[u8]) {
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                if let Ok(jbytes) = env.byte_array_from_slice(pcm16_le) {
-                    let activity = JObject::from_raw(act_ptr);
-                    let _ = env.call_method(
-                        &activity,
-                        "pushSpeechPcmChunk",
-                        "([B)V",
-                        &[jni::objects::JValue::Object(&jbytes)],
-                    );
-                    clear_jni_exception(&mut env);
-                    std::mem::forget(activity);
-                } else {
-                    clear_jni_exception(&mut env);
-                }
+                let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                    if let Ok(jbytes) = env.byte_array_from_slice(pcm16_le) {
+                        let activity = JObject::from_raw(act_ptr);
+                        let _ = env.call_method(
+                            &activity,
+                            "pushSpeechPcmChunk",
+                            "([B)V",
+                            &[jni::objects::JValue::Object(&jbytes)],
+                        );
+                        clear_jni_exception(env);
+                        std::mem::forget(activity);
+                    } else {
+                        clear_jni_exception(env);
+                    }
+                    Ok(())
+                });
             }
         }
     }
@@ -165,10 +171,13 @@ pub fn stop_live_stt(app: &AndroidApp) {
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                let activity = JObject::from_raw(act_ptr);
-                let _ = env.call_method(&activity, "stopLiveSpeechRecognition", "()V", &[]);
-                clear_jni_exception(&mut env);
-                std::mem::forget(activity);
+                let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                    let activity = JObject::from_raw(act_ptr);
+                    let _ = env.call_method(&activity, "stopLiveSpeechRecognition", "()V", &[]);
+                    clear_jni_exception(env);
+                    std::mem::forget(activity);
+                    Ok(())
+                });
             }
         }
     }
@@ -184,19 +193,22 @@ pub fn copy_text_to_clipboard(app: &AndroidApp, text: &str) {
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                if let Ok(jtext) = env.new_string(text) {
-                    let activity = JObject::from_raw(act_ptr);
-                    let _ = env.call_method(
-                        &activity,
-                        "copyTextToClipboard",
-                        "(Ljava/lang/String;)V",
-                        &[jni::objects::JValue::Object(&jtext)],
-                    );
-                    clear_jni_exception(&mut env);
-                    std::mem::forget(activity);
-                } else {
-                    clear_jni_exception(&mut env);
-                }
+                let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                    if let Ok(jtext) = env.new_string(text) {
+                        let activity = JObject::from_raw(act_ptr);
+                        let _ = env.call_method(
+                            &activity,
+                            "copyTextToClipboard",
+                            "(Ljava/lang/String;)V",
+                            &[jni::objects::JValue::Object(&jtext)],
+                        );
+                        clear_jni_exception(env);
+                        std::mem::forget(activity);
+                    } else {
+                        clear_jni_exception(env);
+                    }
+                    Ok(())
+                });
             }
         }
     }
@@ -212,10 +224,13 @@ pub fn trigger_saf_image_picker(app: &AndroidApp) {
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                let activity = JObject::from_raw(act_ptr);
-                let _ = env.call_method(&activity, "requestPickImage", "()V", &[]);
-                clear_jni_exception(&mut env);
-                std::mem::forget(activity);
+                let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                    let activity = JObject::from_raw(act_ptr);
+                    let _ = env.call_method(&activity, "requestPickImage", "()V", &[]);
+                    clear_jni_exception(env);
+                    std::mem::forget(activity);
+                    Ok(())
+                });
             }
         }
     }
@@ -231,17 +246,23 @@ pub fn ensure_audio_permission(app: &AndroidApp) -> bool {
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                let activity = JObject::from_raw(act_ptr);
                 let has_perm = env
-                    .call_method(&activity, "hasAudioPermission", "()Z", &[])
-                    .and_then(|v| v.z())
+                    .with_local_frame(16, |env| -> jni::errors::Result<bool> {
+                        let activity = JObject::from_raw(act_ptr);
+                        let has_perm = env
+                            .call_method(&activity, "hasAudioPermission", "()Z", &[])
+                            .and_then(|v| v.z())
+                            .unwrap_or(false);
+                        clear_jni_exception(env);
+                        if !has_perm {
+                            let _ =
+                                env.call_method(&activity, "requestAudioPermission", "()V", &[]);
+                            clear_jni_exception(env);
+                        }
+                        std::mem::forget(activity);
+                        Ok(has_perm)
+                    })
                     .unwrap_or(false);
-                clear_jni_exception(&mut env);
-                if !has_perm {
-                    let _ = env.call_method(&activity, "requestAudioPermission", "()V", &[]);
-                    clear_jni_exception(&mut env);
-                }
-                std::mem::forget(activity);
                 return has_perm;
             }
         }
@@ -281,10 +302,13 @@ pub fn trigger_saf_pdf_picker(app: &AndroidApp) {
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                let activity = JObject::from_raw(act_ptr);
-                let _ = env.call_method(&activity, "requestPickPdf", "()V", &[]);
-                clear_jni_exception(&mut env);
-                std::mem::forget(activity);
+                let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                    let activity = JObject::from_raw(act_ptr);
+                    let _ = env.call_method(&activity, "requestPickPdf", "()V", &[]);
+                    clear_jni_exception(env);
+                    std::mem::forget(activity);
+                    Ok(())
+                });
             }
         }
     }
@@ -305,25 +329,28 @@ pub fn trigger_saf_export_save(
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                let activity = JObject::from_raw(act_ptr);
-                if let (Ok(j_name), Ok(j_bytes)) = (
-                    env.new_string(suggested_name),
-                    env.byte_array_from_slice(bytes),
-                ) {
-                    let j_bytes_obj = JObject::from(j_bytes);
-                    let _ = env.call_method(
-                        &activity,
-                        "requestSaveExport",
-                        "(Ljava/lang/String;Z[B)V",
-                        &[
-                            JValue::Object(&j_name),
-                            JValue::Bool(u8::from(is_png)),
-                            JValue::Object(&j_bytes_obj),
-                        ],
-                    );
-                }
-                clear_jni_exception(&mut env);
-                std::mem::forget(activity);
+                let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                    let activity = JObject::from_raw(act_ptr);
+                    if let (Ok(j_name), Ok(j_bytes)) = (
+                        env.new_string(suggested_name),
+                        env.byte_array_from_slice(bytes),
+                    ) {
+                        let j_bytes_obj = JObject::from(j_bytes);
+                        let _ = env.call_method(
+                            &activity,
+                            "requestSaveExport",
+                            "(Ljava/lang/String;Z[B)V",
+                            &[
+                                JValue::Object(&j_name),
+                                JValue::Bool(u8::from(is_png)),
+                                JValue::Object(&j_bytes_obj),
+                            ],
+                        );
+                    }
+                    clear_jni_exception(env);
+                    std::mem::forget(activity);
+                    Ok(())
+                });
             }
         }
     }
@@ -339,26 +366,29 @@ pub fn trigger_share_sheet(app: &AndroidApp, file_name: &str, mime_type: &str, b
     unsafe {
         if let Ok(vm) = JavaVM::from_raw(vm_ptr) {
             if let Ok(mut env) = vm.attach_current_thread() {
-                let activity = JObject::from_raw(act_ptr);
-                if let (Ok(j_name), Ok(j_mime), Ok(j_bytes)) = (
-                    env.new_string(file_name),
-                    env.new_string(mime_type),
-                    env.byte_array_from_slice(bytes),
-                ) {
-                    let j_bytes_obj = JObject::from(j_bytes);
-                    let _ = env.call_method(
-                        &activity,
-                        "shareExportedFile",
-                        "(Ljava/lang/String;Ljava/lang/String;[B)V",
-                        &[
-                            JValue::Object(&j_name),
-                            JValue::Object(&j_mime),
-                            JValue::Object(&j_bytes_obj),
-                        ],
-                    );
-                }
-                clear_jni_exception(&mut env);
-                std::mem::forget(activity);
+                let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+                    let activity = JObject::from_raw(act_ptr);
+                    if let (Ok(j_name), Ok(j_mime), Ok(j_bytes)) = (
+                        env.new_string(file_name),
+                        env.new_string(mime_type),
+                        env.byte_array_from_slice(bytes),
+                    ) {
+                        let j_bytes_obj = JObject::from(j_bytes);
+                        let _ = env.call_method(
+                            &activity,
+                            "shareExportedFile",
+                            "(Ljava/lang/String;Ljava/lang/String;[B)V",
+                            &[
+                                JValue::Object(&j_name),
+                                JValue::Object(&j_mime),
+                                JValue::Object(&j_bytes_obj),
+                            ],
+                        );
+                    }
+                    clear_jni_exception(env);
+                    std::mem::forget(activity);
+                    Ok(())
+                });
             }
         }
     }
@@ -380,31 +410,35 @@ pub fn render_pdf_page_via_jni(
     unsafe {
         let vm = JavaVM::from_raw(vm_ptr).ok()?;
         let mut env = vm.attach_current_thread().ok()?;
-        let activity = JObject::from_raw(act_ptr);
-        let res = (|| {
-            let j_path = env.new_string(file_path).ok()?;
-            let ret = env
-                .call_method(
-                    &activity,
-                    "renderPdfPageRgba",
-                    "(Ljava/lang/String;III)[B",
-                    &[
-                        JValue::Object(&j_path),
-                        JValue::Int(page_index as jint),
-                        JValue::Int(width_px as jint),
-                        JValue::Int(height_px as jint),
-                    ],
-                )
-                .ok()?;
-            let obj = ret.l().ok()?;
-            if obj.is_null() {
-                return None;
-            }
-            let arr = JByteArray::from(obj);
-            env.convert_byte_array(arr).ok()
-        })();
-        clear_jni_exception(&mut env);
-        std::mem::forget(activity);
-        res
+        env.with_local_frame(16, |env| -> jni::errors::Result<Option<Vec<u8>>> {
+            let activity = JObject::from_raw(act_ptr);
+            let res = (|| {
+                let j_path = env.new_string(file_path).ok()?;
+                let ret = env
+                    .call_method(
+                        &activity,
+                        "renderPdfPageRgba",
+                        "(Ljava/lang/String;III)[B",
+                        &[
+                            JValue::Object(&j_path),
+                            JValue::Int(page_index as jint),
+                            JValue::Int(width_px as jint),
+                            JValue::Int(height_px as jint),
+                        ],
+                    )
+                    .ok()?;
+                let obj = ret.l().ok()?;
+                if obj.is_null() {
+                    return None;
+                }
+                let arr = JByteArray::from(obj);
+                env.convert_byte_array(arr).ok()
+            })();
+            clear_jni_exception(env);
+            std::mem::forget(activity);
+            Ok(res)
+        })
+        .ok()
+        .flatten()
     }
 }

@@ -65,6 +65,9 @@ impl ColorRgba {
     /// Parses `#RRGGBB` or `#RRGGBBAA` (with or without leading `#`).
     pub fn from_hex(hex: &str) -> Option<Self> {
         let s = hex.strip_prefix('#').unwrap_or(hex);
+        if !s.is_ascii() {
+            return None;
+        }
         match s.len() {
             6 => {
                 let r = u8::from_str_radix(&s[0..2], 16).ok()?;

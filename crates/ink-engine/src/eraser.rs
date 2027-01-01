@@ -23,23 +23,29 @@ pub fn stroke_hit_test(stroke: &Stroke, cx: f32, cy: f32, radius_pt: f32) -> boo
     if stroke.points.is_empty() {
         return false;
     }
-    let hit_r = radius_pt + stroke.style.width_pt * 0.5;
-    if cx + hit_r < stroke.bounds.min_x
-        || cx - hit_r > stroke.bounds.max_x
-        || cy + hit_r < stroke.bounds.min_y
-        || cy - hit_r > stroke.bounds.max_y
+    let broad_r = radius_pt + stroke.style.width_pt * 0.5;
+    if cx + broad_r < stroke.bounds.min_x
+        || cx - broad_r > stroke.bounds.max_x
+        || cy + broad_r < stroke.bounds.min_y
+        || cy - broad_r > stroke.bounds.max_y
     {
         return false;
     }
-    let hit_r_sq = hit_r * hit_r;
     if stroke.points.len() == 1 {
         let p = stroke.points[0];
+        let local_hw = (stroke.style.width_pt * 0.5 * p.pressure.clamp(0.15, 1.0))
+            .min(stroke.style.width_pt * 0.5);
+        let hit_r = radius_pt + local_hw;
         let dx = cx - p.x;
         let dy = cy - p.y;
-        return dx * dx + dy * dy <= hit_r_sq;
+        return dx * dx + dy * dy <= hit_r * hit_r;
     }
     stroke.points.windows(2).any(|w| {
-        point_to_segment_dist_sq(cx, cy, w[0].x, w[0].y, w[1].x, w[1].y) <= hit_r_sq
+        let avg_p = ((w[0].pressure + w[1].pressure) * 0.5).clamp(0.15, 1.0);
+        let local_hw = (stroke.style.width_pt * 0.5 * avg_p)
+            .min(stroke.style.width_pt * 0.5);
+        let hit_r = radius_pt + local_hw;
+        point_to_segment_dist_sq(cx, cy, w[0].x, w[0].y, w[1].x, w[1].y) <= hit_r * hit_r
     })
 }
 
@@ -118,7 +124,7 @@ pub fn split_stroke_by_circle(
         return None;
     }
 
-    let r = (radius_pt + stroke.style.width_pt * 0.25).max(1.0);
+    let r = (radius_pt + stroke.style.width_pt * 0.5).max(1.0);
     let r_sq = r * r;
     let is_inside = |p: &StrokePoint| -> bool {
         let dx = p.x - cx;
@@ -176,10 +182,12 @@ pub fn split_stroke_by_circle(
             }
             (true, false) => {
                 // Exited inside -> outside
-                let entry_t = t1_opt.unwrap_or(0.5);
+                let entry_t = t1_opt.unwrap_or(1.0);
                 current.clear();
                 current_cut_start = true;
-                current.push(interpolate_point(a, b, entry_t));
+                if entry_t < 1.0 - 1e-4 {
+                    current.push(interpolate_point(a, b, entry_t));
+                }
                 current.push(*b);
             }
             (true, true) => {
@@ -219,11 +227,12 @@ pub fn split_strokes_by_eraser_sweep(
     radius_pt: f32,
     id_gen: &IdGenerator,
 ) -> (Vec<Stroke>, bool) {
+    const MAX_SWEEP_STEPS: usize = 32;
     let dist = (bx - ax).hypot(by - ay);
     let step_len = (radius_pt * 0.45).max(2.0);
-    let steps = ((dist / step_len).ceil() as usize).max(1);
+    let steps = ((dist / step_len).ceil() as usize).clamp(1, MAX_SWEEP_STEPS);
 
-    let mut working = strokes.to_vec();
+    let mut working: Vec<Stroke> = Vec::new();
     let mut changed = false;
 
     for s in 0..=steps {
@@ -231,19 +240,47 @@ pub fn split_strokes_by_eraser_sweep(
         let cx = ax + (bx - ax) * t;
         let cy = ay + (by - ay) * t;
 
-        let mut next_working = Vec::with_capacity(working.len());
-        for stroke in &working {
-            if let Some(split_pieces) = split_stroke_by_circle(stroke, cx, cy, radius_pt, id_gen) {
-                changed = true;
-                next_working.extend(split_pieces);
-            } else {
-                next_working.push(stroke.clone());
+        if !changed {
+            // Fast path: avoid cloning any strokes until one is actually split.
+            for (idx, stroke) in strokes.iter().enumerate() {
+                if let Some(split_pieces) = split_stroke_by_circle(stroke, cx, cy, radius_pt, id_gen)
+                {
+                    changed = true;
+                    working.reserve(strokes.len() + split_pieces.len());
+                    working.extend(strokes[..idx].iter().cloned());
+                    working.extend(split_pieces);
+                    for rem in &strokes[idx + 1..] {
+                        if let Some(pieces) = split_stroke_by_circle(rem, cx, cy, radius_pt, id_gen)
+                        {
+                            working.extend(pieces);
+                        } else {
+                            working.push(rem.clone());
+                        }
+                    }
+                    break;
+                }
+            }
+        } else {
+            let mut idx = 0;
+            while idx < working.len() {
+                if let Some(split_pieces) =
+                    split_stroke_by_circle(&working[idx], cx, cy, radius_pt, id_gen)
+                {
+                    let count = split_pieces.len();
+                    working.splice(idx..=idx, split_pieces);
+                    idx += count;
+                } else {
+                    idx += 1;
+                }
             }
         }
-        working = next_working;
     }
 
-    (working, changed)
+    if changed {
+        (working, true)
+    } else {
+        (strokes.to_vec(), false)
+    }
 }
 
 /// Ray-casting point-in-polygon check for closed auto-shapes.

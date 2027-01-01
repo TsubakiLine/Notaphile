@@ -341,4 +341,34 @@ impl NoteDocument {
         }
         out
     }
+
+    /// Returns the highest numeric ID used anywhere inside this document.
+    pub fn max_element_id(&self) -> u64 {
+        let mut max_id = self.id.0;
+        for page in &self.pages {
+            max_id = max_id.max(page.id.0);
+            for s in &page.strokes {
+                max_id = max_id.max(s.id.0);
+            }
+            for tb in &page.text_boxes {
+                max_id = max_id.max(tb.id.0);
+            }
+            for img in &page.images {
+                max_id = max_id.max(img.id.0);
+            }
+            for sticky in &page.sticky_notes {
+                max_id = max_id.max(sticky.id.0);
+            }
+        }
+        for rec in &self.recordings {
+            max_id = max_id.max(rec.id.0);
+        }
+        for node in &self.canvas_board.nodes {
+            max_id = max_id.max(node.id.0);
+        }
+        for edge in &self.canvas_board.edges {
+            max_id = max_id.max(edge.id.0);
+        }
+        max_id
+    }
 }

@@ -14,7 +14,12 @@ pub fn export_page_to_png(
         .get(page_idx)
         .ok_or_else(|| format!("page index {page_idx} out of bounds"))?;
     let (page_w, page_h) = page.size.dimensions();
-    let s = scale.clamp(0.5, 4.0);
+    let max_edge = (page_w.max(page_h) * scale.clamp(0.5, 4.0)).max(1.0);
+    let s = if max_edge > 4096.0 {
+        4096.0 / page_w.max(page_h).max(1.0)
+    } else {
+        scale.clamp(0.5, 4.0)
+    };
     let img_w = (page_w * s).round().clamp(16.0, 4096.0) as u32;
     let img_h = (page_h * s).round().clamp(16.0, 4096.0) as u32;
 
@@ -23,7 +28,10 @@ pub fn export_page_to_png(
     let mut canvas = RgbaImage::from_pixel(img_w, img_h, bg_px);
 
     if let Some(tile) = background_tile {
-        if tile.rgba.len() == (tile.width_px * tile.height_px * 4) as usize {
+        let expected = (tile.width_px as usize)
+            .checked_mul(tile.height_px as usize)
+            .and_then(|n| n.checked_mul(4));
+        if expected == Some(tile.rgba.len()) {
             if let Some(tile_img) = RgbaImage::from_raw(tile.width_px, tile.height_px, tile.rgba.clone()) {
                 let resized = if tile.width_px != img_w || tile.height_px != img_h {
                     imageops::resize(&tile_img, img_w, img_h, imageops::FilterType::Triangle)
@@ -45,9 +53,12 @@ pub fn export_page_to_png(
 
     // Embedded images
     for item in &page.images {
+        let expected = (item.width_px as usize)
+            .checked_mul(item.height_px as usize)
+            .and_then(|n| n.checked_mul(4));
         if item.width_px == 0
             || item.height_px == 0
-            || item.rgba_pixels.len() != (item.width_px * item.height_px * 4) as usize
+            || expected != Some(item.rgba_pixels.len())
         {
             continue;
         }

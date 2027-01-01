@@ -160,7 +160,11 @@ pub fn unpack_packed_motion_batch(
             continue;
         }
 
-        let pressure = floats[base + 5].clamp(0.0, 1.0);
+        let pressure = if floats[base + 5].is_finite() {
+            floats[base + 5].clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
         let tilt_rad = if floats[base + 6].is_finite() {
             floats[base + 6].clamp(0.0, std::f32::consts::FRAC_PI_2)
         } else {

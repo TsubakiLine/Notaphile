@@ -74,6 +74,8 @@ pub struct TextBoxItem {
     pub italic: bool,
     pub underline: bool,
     pub color: ColorRgba,
+    #[serde(default)]
+    pub highlight: Option<ColorRgba>,
     pub align: TextAlign,
     pub list_style: ListStyle,
     pub checklist_states: Vec<bool>,
@@ -95,6 +97,7 @@ impl TextBoxItem {
             italic: false,
             underline: false,
             color,
+            highlight: None,
             align: TextAlign::Left,
             list_style: ListStyle::None,
             checklist_states: vec![false],
@@ -159,10 +162,20 @@ impl ImageItem {
         } else {
             0.75
         };
-        let height_pt = (width_pt * aspect).clamp(32.0, 480.0);
+        let mut draw_w = width_pt.max(1.0);
+        let mut draw_h = draw_w * aspect;
+        if draw_h > 480.0 {
+            let scale = 480.0 / draw_h;
+            draw_h = 480.0;
+            draw_w *= scale;
+        } else if draw_h < 32.0 {
+            let scale = 32.0 / draw_h.max(1e-3);
+            draw_h = 32.0;
+            draw_w *= scale;
+        }
         Self {
             id,
-            rect: Rect::from_xywh(x, y, width_pt, height_pt),
+            rect: Rect::from_xywh(x, y, draw_w, draw_h),
             rotation_rad: 0.0,
             crop: Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
             caption: String::new(),

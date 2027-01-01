@@ -11,8 +11,16 @@ pub const MAX_RNOTE_BYTES: usize = 256 * 1024 * 1024; // 256 MB
 /// `[MAGIC: 8B][CRC32: u32 LE][MessagePack payload]`.
 pub fn encode_rnote(doc: &NoteDocument) -> Result<Vec<u8>, String> {
     let payload = rmp_serde::to_vec_named(doc).map_err(|e| format!("msgpack encode failed: {e}"))?;
+    let total_len = HEADER_LEN
+        .checked_add(payload.len())
+        .ok_or_else(|| "rnote file size overflow".to_string())?;
+    if total_len > MAX_RNOTE_BYTES {
+        return Err(format!(
+            "rnote file exceeds maximum allowed size ({total_len} > {MAX_RNOTE_BYTES} bytes)"
+        ));
+    }
     let crc = crc32fast::hash(&payload);
-    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
+    let mut out = Vec::with_capacity(total_len);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&crc.to_le_bytes());
     out.extend_from_slice(&payload);

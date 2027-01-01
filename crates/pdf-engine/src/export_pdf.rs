@@ -91,6 +91,8 @@ pub fn export_note_to_pdf(
 
     // Pre-register standard PDF Type1 fonts shared across pages.
     let font_ids = register_standard_fonts(&mut out);
+    // Reuse object-ID remap tables per source PDF so shared fonts/images aren't duplicated per page.
+    let mut source_id_maps: HashMap<String, HashMap<ObjectId, ObjectId>> = HashMap::new();
 
     for page_idx in range {
         let page = &doc.pages[page_idx];
@@ -110,11 +112,11 @@ pub fn export_note_to_pdf(
                 if let Some(src_page_id) = target_page_id {
                     let src_box = extract_page_box(src_doc, src_page_id);
                     if let Ok(src_dict) = src_doc.get_dictionary(src_page_id) {
-                        let mut id_map = HashMap::new();
+                        let id_map = source_id_maps.entry(pdf_bg.pdf_id.clone()).or_default();
                         if let Ok(Object::Dictionary(mut dict)) = clone_object_recursive(
                             src_doc,
                             &mut out,
-                            &mut id_map,
+                            id_map,
                             &Object::Dictionary(src_dict.clone()),
                             true,
                         ) {
@@ -190,8 +192,7 @@ pub fn export_note_to_pdf(
             wrap_and_append_contents(&mut out, &mut page_dict, overlay_id);
             out.add_object(Object::Dictionary(page_dict))
         } else {
-            let mut res_dict = build_resources_dict(&font_ids, &ext_gstates, &xobject_images);
-            let _ = &mut res_dict;
+            let res_dict = build_resources_dict(&font_ids, &ext_gstates, &xobject_images);
             let mut page_dict = Dictionary::new();
             page_dict.set("Type", Object::Name(b"Page".to_vec()));
             page_dict.set("Parent", Object::Reference(pages_root_id));
@@ -662,7 +663,10 @@ fn embed_image_xobject(
 ) -> Option<String> {
     let src_w = img.width_px;
     let src_h = img.height_px;
-    if src_w == 0 || src_h == 0 || img.rgba_pixels.len() != (src_w * src_h * 4) as usize {
+    let expected = (src_w as usize)
+        .checked_mul(src_h as usize)
+        .and_then(|n| n.checked_mul(4));
+    if src_w == 0 || src_h == 0 || expected != Some(img.rgba_pixels.len()) {
         return None;
     }
     let decoded = RgbaImage::from_raw(src_w, src_h, img.rgba_pixels.clone())?;
@@ -906,7 +910,7 @@ fn extract_page_box(doc: &Document, page_id: ObjectId) -> (f32, f32, f32, f32) {
                             obj_to_f32(&arr[2]),
                             obj_to_f32(&arr[3]),
                         ) {
-                            return (a, b, c, d);
+                            return (a.min(c), b.min(d), a.max(c), b.max(d));
                         }
                     }
                 }
@@ -963,10 +967,10 @@ fn clone_object_recursive(
         Object::Dictionary(dict) => {
             let mut new_dict = Dictionary::new();
             for (k, v) in dict.iter() {
-                if skip_parent && k == b"Parent" {
+                if skip_parent && (k == b"Parent" || k == b"P") {
                     continue;
                 }
-                let cloned_v = clone_object_recursive(src, dst, id_map, v, false)?;
+                let cloned_v = clone_object_recursive(src, dst, id_map, v, skip_parent)?;
                 new_dict.set(k.clone(), cloned_v);
             }
             Ok(Object::Dictionary(new_dict))
@@ -974,14 +978,17 @@ fn clone_object_recursive(
         Object::Array(arr) => {
             let mut out_arr = Vec::with_capacity(arr.len());
             for item in arr {
-                out_arr.push(clone_object_recursive(src, dst, id_map, item, false)?);
+                out_arr.push(clone_object_recursive(src, dst, id_map, item, skip_parent)?);
             }
             Ok(Object::Array(out_arr))
         }
         Object::Stream(stream) => {
             let mut new_dict = Dictionary::new();
             for (k, v) in stream.dict.iter() {
-                let cloned_v = clone_object_recursive(src, dst, id_map, v, false)?;
+                if skip_parent && (k == b"Parent" || k == b"P") {
+                    continue;
+                }
+                let cloned_v = clone_object_recursive(src, dst, id_map, v, skip_parent)?;
                 new_dict.set(k.clone(), cloned_v);
             }
             let mut cloned_stream = Stream::new(new_dict, stream.content.clone());

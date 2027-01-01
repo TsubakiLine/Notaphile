@@ -30,7 +30,9 @@ impl Default for ZoomWindowState {
 impl ZoomWindowState {
     /// Bottom screen rectangle of the Zoom Window loupe in pane-local pixels.
     pub fn loupe_screen_rect(&self, vp_w_px: f32, vp_h_px: f32) -> Rect {
-        let h = (vp_h_px * self.height_fraction).clamp(140.0, vp_h_px * 0.48);
+        let max_h = (vp_h_px * 0.48).max(1.0);
+        let min_h = 140.0_f32.min(max_h);
+        let h = (vp_h_px * self.height_fraction).clamp(min_h, max_h);
         Rect::from_xywh(0.0, vp_h_px - h, vp_w_px, h)
     }
 

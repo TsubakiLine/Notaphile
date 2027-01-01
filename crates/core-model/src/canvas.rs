@@ -1,7 +1,20 @@
 use crate::color::ColorRgba;
 use crate::id::{CanvasEdgeId, CanvasNodeId, NoteId};
+use crate::media::{FontFamily, ListStyle, TextAlign};
 use crate::stroke::Rect;
 use serde::{Deserialize, Serialize};
+
+/// Default Obsidian Canvas grid step in world points (matches `GridSpacing::Medium`).
+pub const CANVAS_GRID_STEP: f32 = 20.0;
+
+/// Rounds `value` to the nearest multiple of `step`.
+/// Returns `value` unchanged if `step <= 0.0` or `!step.is_finite()`.
+pub fn snap_to_grid(value: f32, step: f32) -> f32 {
+    if step <= 0.0 || !step.is_finite() {
+        return value;
+    }
+    (value / step).round() * step
+}
 
 /// Obsidian-style accent color for canvas cards, groups, and connecting edges.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -93,11 +106,61 @@ impl CanvasSide {
     }
 }
 
+/// Rich text styling for Obsidian-style canvas cards.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardTextStyle {
+    /// Text color override (`None` uses the theme's default primary text color).
+    pub color: Option<ColorRgba>,
+    /// Optional highlight background color behind card text.
+    pub highlight: Option<ColorRgba>,
+    pub font_size_pt: f32,
+    pub font_family: FontFamily,
+    pub align: TextAlign,
+    pub list_style: ListStyle,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    /// Per-line checked state when `list_style == ListStyle::Checklist`.
+    pub checklist_states: Vec<bool>,
+}
+
+impl CardTextStyle {
+    pub fn toggle_checklist_line(&mut self, line: usize) {
+        if self.checklist_states.len() <= line {
+            self.checklist_states.resize(line + 1, false);
+        }
+        self.checklist_states[line] = !self.checklist_states[line];
+    }
+}
+
+impl Default for CardTextStyle {
+    fn default() -> Self {
+        Self {
+            color: None,
+            highlight: None,
+            font_size_pt: 13.0,
+            font_family: FontFamily::Sans,
+            align: TextAlign::Center,
+            list_style: ListStyle::None,
+            bold: false,
+            italic: false,
+            underline: false,
+            checklist_states: Vec::new(),
+        }
+    }
+}
+
 /// Kind of node placed on an Obsidian-like infinite canvas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CanvasNodeKind {
     /// Editable text/markdown card.
-    Card { title: String, body: String },
+    Card {
+        title: String,
+        body: String,
+        #[serde(default)]
+        style: CardTextStyle,
+    },
     /// Live link card referencing a specific note in the Library.
     NoteLink {
         note_id: NoteId,
@@ -121,10 +184,16 @@ impl CanvasNode {
     pub fn new_card(id: CanvasNodeId, x: f32, y: f32, title: impl Into<String>) -> Self {
         Self {
             id,
-            rect: Rect::from_xywh(x, y, 240.0, 150.0),
+            rect: Rect::from_xywh(
+                snap_to_grid(x, CANVAS_GRID_STEP),
+                snap_to_grid(y, CANVAS_GRID_STEP),
+                260.0,
+                140.0,
+            ),
             kind: CanvasNodeKind::Card {
                 title: title.into(),
                 body: String::new(),
+                style: CardTextStyle::default(),
             },
             color: CanvasColor::Default,
         }
@@ -139,7 +208,12 @@ impl CanvasNode {
     ) -> Self {
         Self {
             id,
-            rect: Rect::from_xywh(x, y, 220.0, 210.0),
+            rect: Rect::from_xywh(
+                snap_to_grid(x, CANVAS_GRID_STEP),
+                snap_to_grid(y, CANVAS_GRID_STEP),
+                220.0,
+                220.0,
+            ),
             kind: CanvasNodeKind::NoteLink {
                 note_id,
                 title_cache: title.into(),
@@ -151,7 +225,12 @@ impl CanvasNode {
     pub fn new_group(id: CanvasNodeId, x: f32, y: f32, label: impl Into<String>) -> Self {
         Self {
             id,
-            rect: Rect::from_xywh(x, y, 420.0, 300.0),
+            rect: Rect::from_xywh(
+                snap_to_grid(x, CANVAS_GRID_STEP),
+                snap_to_grid(y, CANVAS_GRID_STEP),
+                420.0,
+                300.0,
+            ),
             kind: CanvasNodeKind::Group {
                 label: label.into(),
             },
@@ -240,6 +319,40 @@ impl CanvasBoard {
                 node.rect.max_y += dy;
             }
         }
+    }
+
+    /// Snaps a node's top-left corner to the nearest multiple of `step`.
+    pub fn snap_node_position(&mut self, id: CanvasNodeId, step: f32) {
+        let Some((dx, dy)) = self.node(id).map(|n| {
+            let sx = snap_to_grid(n.rect.min_x, step);
+            let sy = snap_to_grid(n.rect.min_y, step);
+            (sx - n.rect.min_x, sy - n.rect.min_y)
+        }) else {
+            return;
+        };
+        if dx != 0.0 || dy != 0.0 {
+            self.translate_node(id, dx, dy);
+        }
+    }
+
+    /// Snaps a node's width and height to the nearest multiple of `step`,
+    /// clamping to at least `min_w`/`min_h` (rounded up to a grid multiple when `step > 0.0`).
+    pub fn snap_node_size(&mut self, id: CanvasNodeId, step: f32, min_w: f32, min_h: f32) {
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        let (eff_min_w, eff_min_h) = if step > 0.0 && step.is_finite() {
+            (
+                (min_w / step).ceil() * step,
+                (min_h / step).ceil() * step,
+            )
+        } else {
+            (min_w, min_h)
+        };
+        let new_w = snap_to_grid(node.rect.width(), step).max(eff_min_w);
+        let new_h = snap_to_grid(node.rect.height(), step).max(eff_min_h);
+        node.rect.max_x = node.rect.min_x + new_w;
+        node.rect.max_y = node.rect.min_y + new_h;
     }
 
     /// Computes the union bounding box of all nodes (for Fit View / thumbnail generation).

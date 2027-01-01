@@ -180,6 +180,13 @@ mod tests {
             assert!(store.load_preferences().is_none());
             let mut prefs = UserPreferences {
                 recent_colors: vec![ColorRgba::from_rgba8(11, 22, 33, 255)],
+                favorite_colors: vec![
+                    ColorRgba::from_rgba8(1, 2, 3, 255),
+                    ColorRgba::from_rgba8(4, 5, 6, 255),
+                    ColorRgba::from_rgba8(7, 8, 9, 255),
+                    ColorRgba::from_rgba8(10, 11, 12, 255),
+                ],
+                favorite_sizes: vec![1.0, 2.5, 5.0, 10.0],
                 note_brush_smoothing: 78,
                 note_brush_width_pt: 4.5,
                 smoothing: 18,
@@ -207,6 +214,9 @@ mod tests {
         assert!((loaded.note_brush_width_pt - 4.5).abs() < 1e-4);
         assert_eq!(loaded.recent_colors.len(), 1);
         assert_eq!(loaded.recent_colors[0].to_rgba8(), [11, 22, 33, 255]);
+        assert_eq!(loaded.favorite_colors.len(), 4);
+        assert_eq!(loaded.favorite_colors[3].to_rgba8(), [10, 11, 12, 255]);
+        assert_eq!(loaded.favorite_sizes, vec![1.0, 2.5, 5.0, 10.0]);
         assert!((loaded.art_brush_widths[2] - 7.5).abs() < 1e-4);
         assert!(loaded.dark_mode);
         assert!(!loaded.image_aspect_locked);
@@ -224,7 +234,7 @@ mod tests {
         let mut canvas = NoteDocument::new_obsidian_canvas(&id_gen, "Architecture Board");
         let c1 = canvas.canvas_board.nodes[0].id;
         if let Some(node) = canvas.canvas_board.node_mut(c1) {
-            if let core_model::CanvasNodeKind::Card { title, body } = &mut node.kind {
+            if let core_model::CanvasNodeKind::Card { title, body, .. } = &mut node.kind {
                 *title = "Quantum Notes".to_string();
                 *body = "Entanglement diagram".to_string();
             }
@@ -262,7 +272,8 @@ mod tests {
         assert_eq!(hits[0].template_label, "Canvas");
 
         let thumb = store.load_thumbnail(canvas.id).expect("canvas thumbnail");
-        assert!(thumb.stroke_polylines.len() >= 3); // 2 node rects + 1 edge
+        assert!(thumb.canvas_cards.len() >= 2); // 2 node cards
+        assert!(thumb.stroke_polylines.len() >= 1); // 1 edge
 
         let _ = fs::remove_dir_all(&dir);
     }
